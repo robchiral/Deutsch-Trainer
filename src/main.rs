@@ -17,6 +17,7 @@ mod llm;
 mod passages;
 mod prompts;
 mod reading;
+mod stubborn;
 mod text;
 mod util;
 mod writing;
@@ -329,7 +330,7 @@ mod smoke {
             "/api/stats".into(), "/api/badges".into(), "/api/settings".into(), "/api/fsrs".into(), "/api/curriculum".into(),
             "/api/drill/next".into(), "/api/drill/next?mode=ahead".into(), "/api/forms/next?n=0".into(),
             "/api/forms/next?n=5".into(), "/api/forms/next?n=5&mode=ahead".into(), "/api/forms/overview".into(),
-            "/api/errors/history".into(), "/api/error-practice/overview".into(),
+            "/api/errors/history".into(), "/api/error-practice/overview".into(), "/api/stubborn".into(),
             "/api/error-practice/next".into(), "/api/error-practice/next?extra=true".into(), "/api/error-practice/next?extra=1".into(),
             "/api/write".into(), "/api/write/sentences".into(), "/api/vocab".into(), "/api/passages".into(), "/api/chatgpt".into(),
             "/api/talk".into(), "/api/talk/scenarios".into(), "/api/level".into(), "/api/read".into(), "/api/backups".into(),
@@ -393,6 +394,43 @@ mod smoke {
         assert_eq!(got["prep"]["reaction_prompt"], "Stimmst du zu?");
         let prep_hit: serde_json::Value = post(&format!("/api/read/{rid}/prepare"), serde_json::json!({})).await.unwrap().json().await.unwrap();
         assert_eq!(prep_hit["prep"]["reaction_prompt"], "Stimmst du zu?");
+
+        // Hartnäckig: wrong on three mornings (right minutes later) makes a form stubborn; a prepared round runs without AI.
+        let now = util::now();
+        for d in [3, 2, 1] {
+            let ts = util::day_offset(now, -d) + 9 * 3600;
+            db::log_review(&state_db, "form", "rektion:bitten", ts, 1, None).unwrap();
+            db::log_review(&state_db, "form", "rektion:bitten", ts + 600, 3, None).unwrap();
+        }
+        let ov: serde_json::Value = http.get(format!("{base}/api/stubborn")).send().await.unwrap().json().await.unwrap();
+        assert_eq!(ov["open"], 1, "{ov}");
+        assert_eq!((ov["items"][0]["target"].as_str(), ov["items"][0]["misses"].as_i64()), (Some("rektion:bitten"), Some(3)));
+        let sid = ov["items"][0]["id"].as_i64().unwrap();
+        let prep = serde_json::json!({
+            "muster": "„bitten nach“ statt „bitten um“", "erklaerung": "bitten um + Akk.", "kontrast": [],
+            "aufgaben": [{ "fokus": "ziel", "exercise": { "id": "st-x-0", "item": "verben-praeposition", "type": "luecke",
+                "text": "Sie bittet ihn ___ ___ (die) Hilfe.", "answers": [["um"], ["die"]], "explanation": "bitten um + Akk." } }],
+            "eigener_satz": "Schreib einen Satz mit „bitten um“.", "beispiel": "Ich bitte dich um Hilfe.", "wrong": "nach", "right": "um",
+        });
+        state_db.execute("UPDATE stubborn SET prep = ?2 WHERE id = ?1", rusqlite::params![sid, prep.to_string()]).unwrap();
+        let round: serde_json::Value = http.get(format!("{base}/api/stubborn/{sid}/round")).send().await.unwrap().json().await.unwrap();
+        assert_eq!(round["aufgaben"][0]["exercise"]["gaps"], 2, "{round}");
+        assert!(round["aufgaben"][0]["exercise"]["answers"].is_null() && round["form"]["solution"].is_string());
+        let right: serde_json::Value = post(&format!("/api/stubborn/{sid}/answer"), serde_json::json!({ "index": 0, "response": { "gaps": ["um", "die"] } }))
+            .await.unwrap().json().await.unwrap();
+        assert_eq!(right["passed"], true, "{right}");
+        let wrong: serde_json::Value = post(&format!("/api/stubborn/{sid}/answer"), serde_json::json!({ "index": 0, "response": { "gaps": ["nach", "der"] } }))
+            .await.unwrap().json().await.unwrap();
+        assert_eq!((wrong["passed"].as_bool(), wrong["can_recheck"].as_bool()), (Some(false), Some(true)), "{wrong}");
+        let fin: serde_json::Value = post(&format!("/api/stubborn/{sid}/finish"), serde_json::json!({})).await.unwrap().json().await.unwrap();
+        assert_eq!((fin["open"].as_i64(), fin["next_id"].is_null()), (Some(0), true), "{fin}");
+        let ov: serde_json::Value = http.get(format!("{base}/api/stubborn")).send().await.unwrap().json().await.unwrap();
+        assert_eq!((ov["open"].as_i64(), ov["items"][0]["practiced_today"].as_bool()), (Some(0), Some(true)), "{ov}");
+        let stats_after: serde_json::Value = http.get(format!("{base}/api/stats")).send().await.unwrap().json().await.unwrap();
+        assert_eq!(stats_after["stubborn_open"], 0);
+        assert!(post(&format!("/api/stubborn/{sid}/dismiss"), serde_json::json!({})).await.unwrap().status().is_success());
+        let ov: serde_json::Value = http.get(format!("{base}/api/stubborn")).send().await.unwrap().json().await.unwrap();
+        assert!(ov["items"].as_array().unwrap().is_empty(), "{ov}");
 
         // Deletion endpoints for writings and conversations.
         state_db.execute("INSERT INTO writings (created_at, level, title, task, text, feedback, words, cefr) VALUES (1, 'guided', 'T', 'T', 'Wort eins zwei drei vier fünf', '{}', 6, 'B2')", []).unwrap();

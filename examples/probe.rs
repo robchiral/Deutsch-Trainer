@@ -5,10 +5,12 @@
 //! Each case has a known answer (real errors, valid-but-unusual German that must NOT be
 //! "corrected", missing content). Models run concurrently; cases run sequentially per model.
 //! `PROBE_ONLY=<substr>` runs matching cases with full output; `samples` prints generation
-//! samples only; `folgeaufgaben` prints post-miss follow-up tasks only.
+//! samples only; `folgeaufgaben` prints post-miss follow-up tasks only; `hartnaeckig` prints Hartnäckig rounds only.
 
 #![allow(dead_code)]
 
+#[path = "../src/bank.rs"]
+mod bank;
 #[path = "../src/curriculum.rs"]
 mod curriculum;
 #[path = "../src/chatgpt.rs"]
@@ -19,6 +21,8 @@ mod llm;
 mod prompts;
 #[path = "../src/text.rs"]
 mod text;
+#[path = "../src/util.rs"]
+mod util;
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -32,7 +36,16 @@ enum Kind {
     Write { task: &'static str, level: &'static str },
     /// Gespräch single-message recheck: every change in `corrected` must be explained.
     Talk { scenario: &'static str, history: &'static str },
+    /// Hartnäckig: the own sentence closing a round.
+    Stubborn { muster: &'static str, erklaerung: &'static str, task: &'static str, beispiel: &'static str },
 }
+
+const BITTEN_UM: Kind = Kind::Stubborn {
+    muster: "„bitten nach“ statt „bitten um“",
+    erklaerung: "Man bittet jemanden um etwas (Akkusativ); „nach“ kommt von „fragen nach“.",
+    task: "Schreib einen Satz, in dem du deine Nachbarin um Hilfe beim Umzug bittest.",
+    beispiel: "Ich bitte meine Nachbarin um Hilfe beim Umzug.",
+};
 
 struct Case {
     name: &'static str,
@@ -156,6 +169,9 @@ fn cases() -> Vec<Case> {
             history: "Partner: Und, was hast du am Wochenende gemacht?" },
         "Gestern ich bin in Kino gegangen mit meine Freundin, und die Leute hat die ganze Zeit laut gesprochen.",
         None, &["bin ich", "ins Kino", "meiner Freundin", "haben"], &["Leute hat"], false));
+    v.push(c("hartnaeckig-satz-richtig", BITTEN_UM, "Könnte ich dich am Samstag um deine Hilfe beim Umzug bitten?", Some(true), &[], &[], true));
+    v.push(c("hartnaeckig-satz-fehler", BITTEN_UM, "Ich bitte meine Nachbarin nach einer Hilfe beim Umzug, weil ich alleine bin.",
+        Some(false), &["um"], &["nach einer Hilfe"], false));
     v
 }
 
@@ -285,6 +301,14 @@ async fn run_model(llm: Arc<llm::Llm>, cur: Arc<curriculum::Curriculum>, spec: S
                     Outcome { passed, total, secs, detail: format!("{} | errors: {} | corrected: {}", fails.join(", "), errors.join("; "), fb.corrected) }
                 })
             }
+            Kind::Stubborn { muster, erklaerung, task, beispiel } => {
+                let (system, user) = prompts::stubborn_sentence_grade(muster, erklaerung, task, beispiel, case.answer, cur.tag_list());
+                ask::<DrillFeedback>(&llm, &spec, &system, &user, 0.1).await.map(|(fb, secs)| {
+                    let (passed, total, fails) = score(&case, Some(&fb.target), fb.meaning_ok, &fb.corrected, &fb.errors);
+                    let errors: Vec<String> = fb.errors.iter().map(|e| format!("{} → {} [{}]", e.wrong, e.right, e.tag)).collect();
+                    Outcome { passed, total, secs, detail: format!("{} | errors: {} | corrected: {}", fails.join(", "), errors.join("; "), fb.corrected) }
+                })
+            }
             Kind::Write { task, level } => {
                 let (system, user) = prompts::writing_grade(task, case.answer, "", cur.tag_list(), level);
                 ask::<WritingFeedback>(&llm, &spec, &system, &user, 0.2).await.map(|(fb, secs)| {
@@ -334,8 +358,71 @@ async fn follow_up_samples(llm: &llm::Llm, cur: &curriculum::Curriculum, spec: &
     lines
 }
 
+/// Hartnäckig rounds for real stubborn items: the mistake named, the interference explained, a contrast, fresh
+/// exercises (checked with the bank's shape validation) and the own-sentence task.
+async fn stubborn_samples(llm: &llm::Llm, cur: &curriculum::Curriculum, spec: &str) -> Vec<String> {
+    let mut lines = Vec::new();
+    for (name, grammar, topic, evidence) in [
+        ("bitten um", false, "verben-praeposition", "Stubborn item: Form from the list \"Feste Präpositionen (Verben, Adjektive, Nomen)\": bitten um + Akk\n\
+Cloze card, always the same sentence in Üben: Darf ich Sie ___ ___ (ein) Gefallen bitten?  →  um | einen\n\
+Note shown after answering: bitten um + Akk\nFirst try of the day wrong on 6 of 6 learning days.\n\
+Learner's wrong answers (wrong → right, how often):\n- nach · einem → um · einen (10×)\n- nach → um (8×)\n- an · einen → um · einen (1×)\n"),
+        ("die Hand", false, "genus", "Stubborn item: Form from the list \"Genus und Plural (nicht vorhersagbar)\": die Hand\n\
+Noun (fields: Artikel · Plural): die Hand, die Hände\nFirst try of the day wrong on 7 of 8 learning days.\n\
+Learner's wrong answers (wrong → right, how often):\n- Händer → Hände (8×)\n- der → die (6×)\n- das → die (1×)\n"),
+        ("neidisch auf", false, "adjektive-praeposition", "Stubborn item: Form from the list \"Feste Präpositionen (Verben, Adjektive, Nomen)\": neidisch auf + Akk\n\
+Cloze card, always the same sentence in Üben: Viele sind neidisch ___ ___ (ihr) Erfolg.  →  auf | ihren\n\
+Note shown after answering: neidisch auf + Akk\nFirst try of the day wrong on 5 of 6 learning days.\n\
+Learner's wrong answers (wrong → right, how often):\n- ihrem → ihren (14×)\n- um → auf (2×)\n"),
+        ("korrelat-da", true, "korrelat-da", "Stubborn item: Grammar topic \"Korrelat da(r)- + Nebensatz/Infinitiv\" (Rektion & Valenz)\n\
+First try of the day wrong on 6 of 6 learning days.\nLearner's wrong answers (wrong → right, how often):\n\
+- Ersetzen Sie die Wortgruppe durch einen dass-Satz. Ich freue mich auf deinen Besuch. | Ich freue mich, dass du mich besuchst. → Ich freue mich darauf, dass du mich besuchst. (4×)\n\
+- Ersetzen Sie die Wortgruppe durch einen Infinitivsatz mit „zu“. Er freut sich auf das Wiedersehen mit seinen Freunden. | Er freut sich, seinen Freunden wiederzusehen. → Er freut sich darauf, seine Freunde wiederzusehen. (2×)\n\
+- Lücke: Wir sind ___ überzeugt, dass das die richtige Entscheidung war. | daran → davon (1×)\n"),
+    ] {
+        let mut ev = evidence.to_string();
+        if let Some(i) = cur.get(topic) {
+            ev.push_str(&format!("Grammar topic: {} ({}), {}\nRule: {}\nExamples (do NOT copy): {}\n", i.title, i.kurz, i.level, i.rule, i.examples.join(" | ")));
+        }
+        let (system, user) = prompts::stubborn_prepare(&ev, grammar, &[], None);
+        match ask::<prompts::StubbornPrep>(llm, spec, &system, &user, 0.6).await {
+            Ok((p, secs)) => {
+                lines.push(format!("  [Hartnäckig {name}, {secs:.1}s] {}\n    {}", p.muster, p.erklaerung));
+                for c in &p.kontrast {
+                    lines.push(format!("    Kontrast: {} – {}", c.wendung, c.beispiel));
+                }
+                for a in &p.aufgaben {
+                    let check = match serde_json::from_value::<bank::Exercise>(json_without(a, &["fokus"])) {
+                        Ok(ex) => bank::validate_shape(&ex).err().unwrap_or_else(|| "ok".into()),
+                        Err(e) => format!("unlesbar: {e}"),
+                    };
+                    let body = ["text", "source", "task", "prefix"].iter().filter_map(|k| a[*k].as_str()).collect::<Vec<_>>().join(" | ");
+                    let sol = ["answers", "correct", "solutions", "wrong"].iter().filter(|k| !a[**k].is_null()).map(|k| format!("{k}={}", a[*k])).collect::<Vec<_>>().join(" ");
+                    lines.push(format!("    - [{} {}] {body}  →  {sol}  ({check})", a["fokus"].as_str().unwrap_or("?"), a["type"].as_str().unwrap_or("?")));
+                }
+                lines.push(format!("    Eigener Satz: {}  (Beispiel: {})", p.eigener_satz, p.beispiel));
+            }
+            Err(e) => lines.push(format!("  [Hartnäckig {name}] ERROR {e:#}")),
+        }
+        tokio::time::sleep(pacing(spec)).await;
+    }
+    lines
+}
+
+/// A JSON object without the given keys (exercise objects carry extra round fields).
+fn json_without(v: &serde_json::Value, keys: &[&str]) -> serde_json::Value {
+    let mut v = v.clone();
+    if let Some(o) = v.as_object_mut() {
+        for k in keys {
+            o.remove(*k);
+        }
+    }
+    v
+}
+
 async fn generation_samples(llm: &llm::Llm, cur: &curriculum::Curriculum, spec: &str) -> Vec<String> {
     let mut lines = follow_up_samples(llm, cur, spec).await;
+    lines.extend(stubborn_samples(llm, cur, spec).await);
     for (item, task_type, topic) in [("praeteritum", "situation", "Reisen und Verkehr"), ("partizipialattribut", "translate", "Politik und Gesellschaft")] {
         // Präteritum with learner errors: the task should target these exact forms.
         let errors = [("gehte".to_string(), "ging".to_string()), ("denkte".to_string(), "dachte".to_string())];
@@ -431,6 +518,7 @@ async fn main() -> anyhow::Result<()> {
             let samples = match only.as_str() {
                 "" | "samples" => generation_samples(&llm, &cur, &spec).await,
                 "folgeaufgaben" => follow_up_samples(&llm, &cur, &spec).await,
+                "hartnaeckig" => stubborn_samples(&llm, &cur, &spec).await,
                 _ => Vec::new(),
             };
             (results, samples)

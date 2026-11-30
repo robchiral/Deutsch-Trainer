@@ -7,12 +7,17 @@ struct FehlerView: View {
     let presetDays: Int?
     let sessionCategory: String?
     let extraRound: Bool
+    let stubbornID: Int64?
 
     var body: some View {
-        if let cat = sessionCategory {
+        if let sid = stubbornID {
+            StubbornRoundView(id: sid)
+        } else if let cat = sessionCategory {
             ErrorPracticeSessionView(category: cat, extraRound: extraRound)
         } else if tab == .verlauf {
             ErrorHistoryView(presetDays: presetDays)
+        } else if tab == .hartnaeckig {
+            StubbornOverviewView()
         } else {
             ErrorPracticeOverviewView()
         }

@@ -12,9 +12,6 @@ use crate::db::{self, FormCard};
 use crate::forms::{Form, Forms};
 use crate::{Shared, ai, fsrs, util};
 
-/// Virtual set id for recently missed forms.
-const HARD_SET: &str = "schwierig";
-
 /// Window for pulling learning steps forward when nothing else is due.
 const LEARN_AHEAD_SECS: i64 = 20 * 60;
 /// From this many "Nochmal" a day on, a form's waiting screen holds so Enter does not skip the countdown.
@@ -359,30 +356,6 @@ fn five() -> usize {
     5
 }
 
-/// Forms missed at least twice in the last 30 days, most missed first.
-fn hard_forms(db: &rusqlite::Connection, now: i64) -> anyhow::Result<Vec<String>> {
-    let mut stmt = db.prepare(
-        "SELECT json_extract(feedback, '$.form_id') AS f, COUNT(*) FROM attempts
-         WHERE kind = 'form' AND correct = 0 AND created_at >= ?1 GROUP BY f HAVING COUNT(*) >= 2 ORDER BY COUNT(*) DESC, f",
-    )?;
-    let rows = stmt.query_map([now - 30 * 86_400], |r| r.get::<_, String>(0))?;
-    Ok(rows.collect::<rusqlite::Result<_>>()?)
-}
-
-/// Practice round for difficult forms regardless of due date (clears once answered right within 10 min).
-fn hard_round(st: &Shared, db: &rusqlite::Connection, cards: &HashMap<String, FormCard>, n: usize, now: i64) -> anyhow::Result<Value> {
-    let day_end = util::day_bounds(now).1;
-    let recently_right: std::collections::HashSet<String> = db
-        .prepare("SELECT json_extract(feedback, '$.form_id') FROM attempts WHERE kind = 'form' AND correct = 1 AND created_at >= ?1")?
-        .query_map([now - 600], |r| r.get::<_, String>(0))?
-        .collect::<rusqlite::Result<_>>()?;
-    let hard = hard_forms(db, now)?;
-    let personal = load_personal(db)?;
-    let open: Vec<&String> = hard.iter().filter(|id| !recently_right.contains(*id)).collect();
-    let items: Vec<Value> = open.iter().take(n).filter_map(|id| find_form(&st.forms, &personal, id)).map(|f| public(f, cards.get(&f.id), now, day_end)).collect();
-    Ok(json!({ "items": items, "counts": { "due": open.len(), "learning": 0, "young": open.len(), "mature": 0, "new_left": 0 } }))
-}
-
 pub async fn next(State(st): State<Shared>, Query(q): Query<NextQuery>) -> ApiResult {
     let now = util::now();
     let day_end = util::day_bounds(now).1;
@@ -390,9 +363,6 @@ pub async fn next(State(st): State<Shared>, Query(q): Query<NextQuery>) -> ApiRe
         let db = st.db();
         let settings = db::get_settings(&db)?;
         let cards = db::form_cards(&db)?;
-        if q.set.as_deref() == Some(HARD_SET) {
-            return Ok(Json(hard_round(&st, &db, &cards, q.n.clamp(0, 30), now)?));
-        }
         let personal = load_personal(&db)?;
         (settings, cards, personal)
     };
@@ -423,13 +393,13 @@ pub async fn next(State(st): State<Shared>, Query(q): Query<NextQuery>) -> ApiRe
 pub async fn overview(State(st): State<Shared>) -> ApiResult {
     let now = util::now();
     let day_end = util::day_bounds(now).1;
-    let (settings, cards, personal, hard) = {
+    let (settings, cards, personal) = {
         let db = st.db();
-        (db::get_settings(&db)?, db::form_cards(&db)?, load_personal(&db)?, hard_forms(&db, now)?)
+        (db::get_settings(&db)?, db::form_cards(&db)?, load_personal(&db)?)
     };
     // Always list custom cards even when empty so users can add entries.
     let personal_meta = crate::forms::personal_set();
-    let mut sets: Vec<Value> = st
+    let sets: Vec<Value> = st
         .forms
         .sets
         .iter()
@@ -457,9 +427,6 @@ pub async fn overview(State(st): State<Shared>) -> ApiResult {
             json!({ "set": s.set, "title": s.title, "gruppe": s.gruppe, "item": s.item, "items": items, "total": set_forms.len(), "learned": learned, "mature": mature, "due": due })
         })
         .collect();
-    if !hard.is_empty() {
-        sets.insert(0, json!({ "set": HARD_SET, "title": "Schwierige Formen", "item": "", "items": [], "total": hard.len(), "learned": 0, "due": 0, "hard": true }));
-    }
     let counts = build_queue(&st.forms, &personal, &cards, settings.form_limit(), now, &settings.form_profile().w, QueueOpts::default()).counts();
     Ok(Json(json!({ "sets": sets, "counts": counts })))
 }
@@ -557,7 +524,7 @@ fn grade(f: &Form, a: &FormAnswer) -> Vec<(String, String, String, bool)> {
     }
 }
 
-fn solution_text(f: &Form) -> String {
+pub(crate) fn solution_text(f: &Form) -> String {
     match f.kind.as_str() {
         "verb" => format!("{} – {} – {} {}", f.inf, f.praet, f.aux, f.part),
         "nomen" if f.plural == "-" => format!("{} {} (kein Plural)", f.art, f.wort),

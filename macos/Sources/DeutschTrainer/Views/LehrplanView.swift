@@ -298,9 +298,8 @@ private struct FormListsView: View {
 
     var body: some View {
         PageContainer { _ in
-            let regular = sets.filter { $0.hard != true }
-            let totalForms = regular.reduce(0) { $0 + $1.total }
-            let sub = loading ? "" : "\(regular.count) Listen · \(totalForms) Formen"
+            let totalForms = sets.reduce(0) { $0 + $1.total }
+            let sub = loading ? "" : "\(sets.count) Listen · \(totalForms) Formen"
 
             PageHeader("Lehrplan", subtitle: sub) {
                 SegmentedTabs(
@@ -360,24 +359,16 @@ private struct FormListsView: View {
                                 }
                                 .frame(maxWidth: .infinity, alignment: .leading)
 
-                                Group {
-                                    if s.hard == true {
-                                        Text("\(s.total) zuletzt mehrfach falsch")
-                                            .font(.system(size: 13))
-                                            .foregroundStyle(Theme.muted)
-                                    } else {
-                                        HStack(spacing: 14) {
-                                            StackedMeterBar(
-                                                segments: [StackedMeterSegment(value: s.learned, color: Theme.accent, label: "")],
-                                                total: max(1, s.total)
-                                            )
-                                            Text("\(s.learned) / \(s.total)")
-                                                .font(.system(size: 13))
-                                                .foregroundStyle(Theme.muted)
-                                                .monospacedDigit()
-                                                .frame(width: 72, alignment: .trailing)
-                                        }
-                                    }
+                                HStack(spacing: 14) {
+                                    StackedMeterBar(
+                                        segments: [StackedMeterSegment(value: s.learned, color: Theme.accent, label: "")],
+                                        total: max(1, s.total)
+                                    )
+                                    Text("\(s.learned) / \(s.total)")
+                                        .font(.system(size: 13))
+                                        .foregroundStyle(Theme.muted)
+                                        .monospacedDigit()
+                                        .frame(width: 72, alignment: .trailing)
                                 }
                                 .frame(width: 290, alignment: .leading)
 

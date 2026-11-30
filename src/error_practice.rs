@@ -78,7 +78,7 @@ struct RawBatchResponse {
 /// Lenient parser for AI-generated exercises (ignores unexpected fields).
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
-struct RawExercise {
+pub(crate) struct RawExercise {
     #[serde(rename = "type")]
     kind: String,
     instruction: String,
@@ -97,8 +97,12 @@ struct RawExercise {
 
 impl RawExercise {
     fn into_bank(self, target_id: i64, item: &str) -> Exercise {
+        self.into_exercise(format!("ep-{target_id}"), item)
+    }
+
+    pub(crate) fn into_exercise(self, id: String, item: &str) -> Exercise {
         let mut ex = Exercise {
-            id: format!("ep-{target_id}"),
+            id,
             item: item.to_string(),
             kind: self.kind.trim().to_string(),
             instruction: self.instruction.trim().to_string(),
@@ -193,7 +197,7 @@ fn category_for(cur: &Curriculum, kind: &str, tag: &str) -> String {
 }
 
 /// Passed when target and meaning are right with no substantive errors.
-fn is_passed(fb: &DrillFeedback) -> bool {
+pub(crate) fn is_passed(fb: &DrillFeedback) -> bool {
     fb.target == "correct"
         && fb.meaning_ok != Some(false)
         && !fb.errors.iter().any(|e| !crate::curriculum::is_mechanical_tag(&e.tag))
@@ -238,7 +242,7 @@ fn long_parenthetical_cue(text: &str) -> Option<String> {
     None
 }
 
-fn validate_generated(ex: &Exercise, expected_type: Option<&str>) -> Result<(), String> {
+pub(crate) fn validate_generated(ex: &Exercise, expected_type: Option<&str>) -> Result<(), String> {
     if let Some(t) = expected_type
         && ex.kind != t
     {
@@ -268,7 +272,7 @@ fn parse_cached_exercise(raw: &str) -> Option<Exercise> {
     Some(ex)
 }
 
-fn exercise_snippet(ex: &Exercise) -> String {
+pub(crate) fn exercise_snippet(ex: &Exercise) -> String {
     let s = match ex.kind.as_str() {
         "luecke" | "fehler" => ex.text.as_str(),
         "satzbau" => ex.solutions.first().map_or("", String::as_str),
@@ -277,7 +281,7 @@ fn exercise_snippet(ex: &Exercise) -> String {
     s.trim().chars().take(120).collect()
 }
 
-fn exercise_prompt_for_ai(ex: &Exercise) -> String {
+pub(crate) fn exercise_prompt_for_ai(ex: &Exercise) -> String {
     match ex.kind.as_str() {
         "luecke" | "fehler" => ex.text.clone(),
         "satzbau" => format!("{} [{}] {}", ex.prefix, ex.tiles.join(" / "), ex.suffix).trim().to_string(),
@@ -286,7 +290,7 @@ fn exercise_prompt_for_ai(ex: &Exercise) -> String {
 }
 
 /// Reconstructs the learner's response as a full German sentence for AI checking.
-fn reconstruct_sentence(ex: &Exercise, response: &Value) -> Option<String> {
+pub(crate) fn reconstruct_sentence(ex: &Exercise, response: &Value) -> Option<String> {
     match ex.kind.as_str() {
         "luecke" => {
             let gaps: Vec<&str> = response["gaps"].as_array()?.iter().map(|v| v.as_str().unwrap_or_default().trim()).collect();
@@ -1059,7 +1063,7 @@ fn spawn_prefetch_extra(st: Shared, category: Option<String>, seen: HashSet<i64>
     });
 }
 
-fn public_exercise_json(ex: &Exercise) -> Value {
+pub(crate) fn public_exercise_json(ex: &Exercise) -> Value {
     let mut v = bank::public_json(ex);
     if ex.kind == "fehler" {
         v["no_error"] = json!(false);
@@ -1224,7 +1228,7 @@ fn parse_seen_ids(raw: Option<&str>) -> HashSet<i64> {
         .collect()
 }
 
-fn target_card_json(cur: &Curriculum, tag: &str) -> Option<Value> {
+pub(crate) fn target_card_json(cur: &Curriculum, tag: &str) -> Option<Value> {
     cur.get(tag).map(|i| {
         json!({
             "id": i.id, "level": i.level, "category": i.category, "title": i.title,

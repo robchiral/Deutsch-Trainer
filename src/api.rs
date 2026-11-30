@@ -117,6 +117,12 @@ pub fn router(state: Shared) -> Router {
         .route("/api/error-practice/answer", post(crate::error_practice::answer))
         .route("/api/error-practice/{id}/dismiss", post(crate::error_practice::dismiss))
         .route("/api/error-practice/{id}/reopen", post(crate::error_practice::reopen))
+        .route("/api/stubborn", get(crate::stubborn::overview))
+        .route("/api/stubborn/{id}/round", get(crate::stubborn::round))
+        .route("/api/stubborn/{id}/answer", post(crate::stubborn::answer))
+        .route("/api/stubborn/{id}/sentence", post(crate::stubborn::sentence))
+        .route("/api/stubborn/{id}/finish", post(crate::stubborn::finish))
+        .route("/api/stubborn/{id}/dismiss", post(crate::stubborn::dismiss))
         .route("/api/fsrs", get(fsrs_status))
         .route("/api/fsrs/optimize", post(fsrs_optimize))
         .route("/api/fsrs/reset", post(fsrs_reset))
@@ -175,7 +181,7 @@ async fn stats(State(st): State<Shared>) -> ApiResult {
     let forecast_start = forecast_days[0];
     let forecast_end = forecast_days[14];
 
-    let (settings, cards, personal_ids, form_cards, streak_dates, attempts_14d, ms_today, bank_rows, error_practice_open, open_passage) = {
+    let (settings, cards, personal_ids, form_cards, streak_dates, attempts_14d, ms_today, bank_rows, error_practice_open, stubborn_open, open_passage) = {
         let db = st.db();
         let settings = db::get_settings(&db)?;
         let cards = db::all_cards(&db)?;
@@ -195,8 +201,9 @@ async fn stats(State(st): State<Shared>) -> ApiResult {
         )?;
         let bank_rows = db::bank_progress(&db)?;
         let error_practice_open = crate::error_practice::count_open_all(&db, now)?;
+        let stubborn_open = crate::stubborn::count_open(&st, &db, now)?;
         let open_passage = db::open_passage(&db)?;
-        (settings, cards, personal_ids, form_cards, streak_dates, attempts_14d, ms_today, bank_rows, error_practice_open, open_passage)
+        (settings, cards, personal_ids, form_cards, streak_dates, attempts_14d, ms_today, bank_rows, error_practice_open, stubborn_open, open_passage)
     };
 
     let queue = drill::build_queue(&cards, &st.cur, &settings, now, &|id| st.bank.count(id) > 0);
@@ -226,7 +233,7 @@ async fn stats(State(st): State<Shared>) -> ApiResult {
     let activity_days: Vec<i64> = (-13..=0).map(|d| util::day_offset(now, d)).collect();
     let mut activity: Vec<Value> = activity_days
         .iter()
-        .map(|&d| json!({ "day": d, "drill": 0, "repair": 0, "translate": 0, "bank": 0, "form": 0, "write": 0, "sentence": 0, "talk": 0, "read": 0 }))
+        .map(|&d| json!({ "day": d, "drill": 0, "repair": 0, "stubborn": 0, "translate": 0, "bank": 0, "form": 0, "write": 0, "sentence": 0, "talk": 0, "read": 0 }))
         .collect();
     let mut today_total = 0usize;
     let mut today_correct = 0usize;
@@ -328,6 +335,7 @@ async fn stats(State(st): State<Shared>) -> ApiResult {
         "forms_counts": forms_counts,
         "forms_progress": forms_progress,
         "error_practice_open": error_practice_open,
+        "stubborn_open": stubborn_open,
         "open_passage": open_passage,
         "today": { "total": today_total, "correct": today_correct, "streak": streak, "minutes": minutes_today },
         "bank": { "exercises": st.bank.exercises.len(), "seen": seen.len(), "solved": seen.iter().filter(|(_, ok, _)| *ok).count(),
@@ -626,6 +634,7 @@ async fn recheck(State(st): State<Shared>, Json(req): Json<RecheckReq>) -> ApiRe
         "read" => crate::reading::recheck(&st, &attempt).await,
         "talk" => crate::conversation::recheck(&st, &attempt).await,
         "repair" => crate::error_practice::recheck(&st, &attempt).await,
+        "stubborn" => crate::stubborn::recheck(&st, &attempt).await,
         "bank" => bank_api::recheck(&st, &attempt).await,
         _ => Err(bad_request("Diese Antwort lässt sich nicht neu prüfen")),
     }

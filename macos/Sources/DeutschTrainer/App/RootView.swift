@@ -223,8 +223,8 @@ private struct RootContentView: View {
             LehrplanView(tab: tab, focusItemID: focusID)
         case .wortschatz:
             EigeneKartenView()
-        case .fehler(let tab, let presetDays, let sessionCat, let extraRound):
-            FehlerView(tab: tab, presetDays: presetDays, sessionCategory: sessionCat, extraRound: extraRound)
+        case .fehler(let tab, let presetDays, let sessionCat, let extraRound, let stubbornID):
+            FehlerView(tab: tab, presetDays: presetDays, sessionCategory: sessionCat, extraRound: extraRound, stubbornID: stubbornID)
         case .settings:
             EinstellungenView()
         }
