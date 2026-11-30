@@ -1,0 +1,28 @@
+{
+  "set": "n-deklination",
+  "title": "n-Deklination",
+  "kind": "satz",
+  "item": "n-deklination",
+  "gruppe": "Nomen",
+  "forms": [
+    {"id": "nachbar", "stichwort": "Nachbar", "satz": "Ich habe unseren ___ (Nachbar) um Hilfe gebeten.", "antworten": ["Nachbarn"], "hinweis": "der Nachbar, den Nachbarn"},
+    {"id": "herr", "stichwort": "Herr", "satz": "Ich habe mit ___ (Herr) Müller telefoniert.", "antworten": ["Herrn"], "hinweis": "der Herr, dem/den Herrn"},
+    {"id": "mensch", "stichwort": "Mensch", "satz": "Er hilft jedem ___ (Mensch), der fragt.", "antworten": ["Menschen"], "hinweis": "der Mensch, dem Menschen"},
+    {"id": "bauer", "stichwort": "Bauer", "satz": "Wir kaufen unsere Eier beim ___ (Bauer).", "antworten": ["Bauern"], "hinweis": "der Bauer, beim Bauern"},
+    {"id": "held", "stichwort": "Held", "satz": "Alle bewundern den jungen ___ (Held).", "antworten": ["Helden"], "hinweis": "der Held, den Helden"},
+    {"id": "baer", "stichwort": "Bär", "satz": "Im Zoo haben wir einen ___ (Bär) gesehen.", "antworten": ["Bären"], "hinweis": "der Bär, den Bären"},
+    {"id": "name-akkusativ", "stichwort": "Name (Akkusativ)", "satz": "Ich habe seinen ___ (Name) vergessen.", "antworten": ["Namen"], "hinweis": "der Name, den Namen"},
+    {"id": "name-genitiv", "stichwort": "Name (Genitiv)", "satz": "Die Herkunft des ___ (Name) ist unklar.", "antworten": ["Namens"], "hinweis": "Genitiv mit -ns: des Namens"},
+    {"id": "gedanke", "stichwort": "Gedanke", "satz": "Ich kann den ___ (Gedanke) an die Prüfung nicht verdrängen.", "antworten": ["Gedanken"], "hinweis": "der Gedanke, den Gedanken"},
+    {"id": "glaube", "stichwort": "Glaube", "satz": "Er hat den ___ (Glaube) an das Projekt verloren.", "antworten": ["Glauben"], "hinweis": "der Glaube, den Glauben"},
+    {"id": "buchstabe", "stichwort": "Buchstabe", "satz": "Das Wort beginnt mit einem großen ___ (Buchstabe).", "antworten": ["Buchstaben"], "hinweis": "der Buchstabe, dem Buchstaben"},
+    {"id": "herz-dativ", "stichwort": "Herz (Dativ)", "satz": "Sie hat Probleme mit dem ___ (Herz).", "antworten": ["Herzen"], "hinweis": "das Herz, dem Herzen"},
+    {"id": "herz-genitiv", "stichwort": "Herz (Genitiv)", "satz": "Die Gesundheit des ___ (Herz) hängt stark von der Ernährung ab.", "antworten": ["Herzens"], "hinweis": "Genitiv: des Herzens"},
+    {"id": "kunde", "stichwort": "Kunde", "satz": "Wir müssen dem ___ (Kunde) heute noch antworten.", "antworten": ["Kunden"], "hinweis": "der Kunde, dem Kunden"},
+    {"id": "kollege", "stichwort": "Kollege", "satz": "Hast du den neuen ___ (Kollege) schon kennengelernt?", "antworten": ["Kollegen"], "hinweis": "der Kollege, den Kollegen"},
+    {"id": "praesident", "stichwort": "Präsident", "satz": "Die Rede des ___ (Präsident) war kurz.", "antworten": ["Präsidenten"], "hinweis": "der Präsident, des Präsidenten"},
+    {"id": "student", "stichwort": "Student", "satz": "Ich habe einem ___ (Student) den Weg erklärt.", "antworten": ["Studenten"], "hinweis": "der Student, einem Studenten"},
+    {"id": "lehrer-keine-n-deklination", "stichwort": "Lehrer (keine n-Deklination)", "satz": "Ich habe den ___ (Lehrer) nach der Note gefragt.", "antworten": ["Lehrer"], "hinweis": "der Lehrer: keine n-Deklination"},
+    {"id": "arzt-keine-n-deklination", "stichwort": "Arzt (keine n-Deklination)", "satz": "Morgen habe ich einen Termin beim ___ (Arzt).", "antworten": ["Arzt"], "hinweis": "der Arzt: keine n-Deklination"}
+  ]
+}

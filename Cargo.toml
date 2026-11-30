@@ -1,0 +1,23 @@
+[package]
+name = "deutsch"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+description = "Local German production trainer with FSRS spacing, exercise bank, and optional AI feedback"
+license = "MIT"
+repository = "https://github.com/robchiral/German"
+readme = "README.md"
+
+[dependencies]
+anyhow = "1.0.104"
+axum = "0.8.9"
+base64 = "0.23"
+chrono = "0.4.45"
+getrandom = "0.4"
+reqwest = { version = "0.13.5", features = ["json", "gzip"] }
+rusqlite = { version = "0.41.1", features = ["bundled"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+sha2 = "0.10.8"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "signal", "time", "sync"] }
+url = "2.5"

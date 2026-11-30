@@ -1,0 +1,20 @@
+{
+  "set": "reflexiv",
+  "title": "Reflexivpronomen: Akkusativ oder Dativ",
+  "kind": "satz",
+  "item": "reflexivpronomen",
+  "gruppe": "Verben",
+  "forms": [
+    {"id": "sich-etwas-vorstellen", "stichwort": "sich etwas vorstellen", "satz": "Kannst du ___ das vorstellen?", "antworten": ["dir"], "hinweis": "sich (Dat.) etwas vorstellen = sich ausmalen"},
+    {"id": "sich-vorstellen-bekannt-machen", "stichwort": "sich vorstellen (bekannt machen)", "satz": "Darf ich ___ kurz vorstellen? Ich bin die Neue.", "antworten": ["mich"], "hinweis": "sich (Akk.) vorstellen = seinen Namen sagen"},
+    {"id": "sich-etwas-leisten", "stichwort": "sich etwas leisten", "satz": "So ein teures Auto kann ich ___ nicht leisten.", "antworten": ["mir"], "hinweis": "sich (Dat.) etwas leisten"},
+    {"id": "sich-erkaelten", "stichwort": "sich erkälten", "satz": "Ich habe ___ im Regen erkältet.", "antworten": ["mich"], "hinweis": "sich (Akk.) erkälten"},
+    {"id": "sich-etwas-merken", "stichwort": "sich etwas merken", "satz": "Ich kann ___ seine Nummer einfach nicht merken.", "antworten": ["mir"], "hinweis": "sich (Dat.) etwas merken"},
+    {"id": "sich-etwas-wuenschen", "stichwort": "sich etwas wünschen", "satz": "Was wünschst du ___ zum Geburtstag?", "antworten": ["dir"], "hinweis": "sich (Dat.) etwas wünschen"},
+    {"id": "sich-etwas-ansehen", "stichwort": "sich etwas ansehen", "satz": "Ich habe ___ gestern die neue Wohnung angesehen.", "antworten": ["mir"], "hinweis": "sich (Dat.) etwas ansehen"},
+    {"id": "sich-beeilen", "stichwort": "sich beeilen", "satz": "Ich muss ___ beeilen, sonst komme ich zu spät.", "antworten": ["mich"], "hinweis": "sich (Akk.) beeilen"},
+    {"id": "sich-etwas-ueberlegen", "stichwort": "sich etwas überlegen", "satz": "Ich muss ___ das noch einmal überlegen.", "antworten": ["mir"], "hinweis": "sich (Dat.) etwas überlegen"},
+    {"id": "sich-sorgen-machen", "stichwort": "sich Sorgen machen", "satz": "Du musst ___ keine Sorgen machen.", "antworten": ["dir"], "hinweis": "sich (Dat.) Sorgen machen"},
+    {"id": "sich-irren", "stichwort": "sich irren", "satz": "Ich glaube, du irrst ___.", "antworten": ["dich"], "hinweis": "sich (Akk.) irren"}
+  ]
+}

@@ -1,0 +1,27 @@
+{
+  "set": "konj2-formen",
+  "title": "Konjunktiv II: starke Formen",
+  "kind": "satz",
+  "item": "konj2-starke-formen",
+  "gruppe": "Verben",
+  "forms": [
+    {"id": "kommen", "stichwort": "kommen", "satz": "Wenn er Zeit hätte, ___ (kommen) er sicher mit.", "antworten": ["käme"], "hinweis": "kommen → käme"},
+    {"id": "gehen", "stichwort": "gehen", "satz": "Es ___ (gehen) mir besser, wenn ich mehr schlafen würde.", "antworten": ["ginge"], "hinweis": "gehen → ginge"},
+    {"id": "geben", "stichwort": "geben", "satz": "Es ___ (geben) weniger Streit, wenn alle besser zuhören würden.", "antworten": ["gäbe"], "hinweis": "geben → gäbe"},
+    {"id": "wissen", "stichwort": "wissen", "satz": "Ich ___ (wissen) gern, wie das funktioniert.", "antworten": ["wüsste"], "hinweis": "wissen → wüsste"},
+    {"id": "liegen", "stichwort": "liegen", "satz": "Wenn das Hotel näher am Strand ___ (liegen), wäre es perfekt.", "antworten": ["läge"], "hinweis": "liegen → läge"},
+    {"id": "bleiben", "stichwort": "bleiben", "satz": "Wenn ich nicht arbeiten müsste, ___ (bleiben) ich gern noch ein bisschen.", "antworten": ["bliebe"], "hinweis": "bleiben → bliebe"},
+    {"id": "lassen", "stichwort": "lassen", "satz": "Wenn sich der Termin noch verschieben ___ (lassen), wäre uns sehr geholfen.", "antworten": ["ließe"], "hinweis": "lassen → ließe"},
+    {"id": "finden", "stichwort": "finden", "satz": "Wenn wir eine Lösung ___ (finden), wären alle zufrieden.", "antworten": ["fänden"], "hinweis": "finden → fände"},
+    {"id": "halten", "stichwort": "halten", "satz": "Wenn er sich an die Regeln ___ (halten), gäbe es keinen Ärger.", "antworten": ["hielte"], "hinweis": "halten → hielte"},
+    {"id": "stehen", "stichwort": "stehen", "satz": "Wenn das Auto nicht im Weg ___ (stehen), könnten wir hier parken.", "antworten": ["stünde", "stände"], "hinweis": "stehen → stünde/stände"},
+    {"id": "tun", "stichwort": "tun", "satz": "Wenn ich du wäre, ___ (tun) ich das nicht.", "antworten": ["täte"], "hinweis": "tun → täte"},
+    {"id": "sehen", "stichwort": "sehen", "satz": "Ohne Brille ___ (sehen) ich gar nichts – zum Glück habe ich sie dabei.", "antworten": ["sähe"], "hinweis": "sehen → sähe"},
+    {"id": "nehmen", "stichwort": "nehmen", "satz": "Wenn es nicht so teuer wäre, ___ (nehmen) ich lieber den Zug.", "antworten": ["nähme"], "hinweis": "nehmen → nähme"},
+    {"id": "brauchen", "stichwort": "brauchen", "satz": "Wenn wir ein Auto hätten, ___ (brauchen) wir nur zehn Minuten.", "antworten": ["bräuchten", "brauchten"], "hinweis": "brauchen → bräuchte/brauchte"},
+    {"id": "muessen", "stichwort": "müssen", "satz": "Wenn der Bus pünktlich wäre, ___ (müssen) wir nicht so früh los.", "antworten": ["müssten"], "hinweis": "müssen → müsste"},
+    {"id": "duerfen", "stichwort": "dürfen", "satz": "Wenn ich nur ___ (dürfen)! Aber meine Eltern erlauben es nicht.", "antworten": ["dürfte"], "hinweis": "dürfen → dürfte (höfliche Bitte)"},
+    {"id": "bringen", "stichwort": "bringen", "satz": "Selbst wenn wir uns streiten würden, ___ (bringen) uns das nicht weiter.", "antworten": ["brächte"], "hinweis": "bringen → brächte"},
+    {"id": "denken", "stichwort": "denken", "satz": "An deiner Stelle ___ (denken) ich noch einmal gründlich darüber nach.", "antworten": ["dächte"], "hinweis": "denken → dächte"}
+  ]
+}

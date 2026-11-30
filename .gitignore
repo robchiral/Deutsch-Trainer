@@ -1,0 +1,40 @@
+# Build output
+/target/
+/macos/target/
+/macos/.build/
+/macos/.swiftpm/
+DerivedData/
+*.app/
+*.dSYM/
+*.dmg
+*.icns
+
+# Local tools
+/.venv/
+__pycache__/
+*.pyc
+.vscode/
+.idea/
+/.agents/
+/.codex/
+/AGENTS.md
+/reset_history.sh
+.DS_Store
+
+# Credentials and app data
+.env
+.env.*
+config.env
+api-keys.json
+chatgpt-auth.json
+*.db
+*.db-*
+*.db.*
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+backups/
+logs/
+*.log
+*.tmp

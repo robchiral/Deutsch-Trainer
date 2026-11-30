@@ -1,0 +1,29 @@
+{
+  "set": "verwechslungen",
+  "title": "Leicht verwechselte Wörter",
+  "kind": "satz",
+  "item": "wechselpraepositionen",
+  "gruppe": "Wendungen und Wortschatz",
+  "forms": [
+    {"id": "legen-perfekt", "stichwort": "legen (Perfekt)", "satz": "Ich habe den Schlüssel auf den Tisch ___ (legen/liegen).", "antworten": ["gelegt"], "hinweis": "legen (jemand legt etwas hin) – gelegt"},
+    {"id": "liegen-perfekt", "stichwort": "liegen (Perfekt)", "satz": "Der Schlüssel hat die ganze Zeit auf dem Tisch ___ (legen/liegen).", "antworten": ["gelegen"], "hinweis": "liegen (sich befinden) – gelegen"},
+    {"id": "stellen-perfekt", "stichwort": "stellen (Perfekt)", "satz": "Wer hat die Vase ins Regal ___ (stellen/stehen)?", "antworten": ["gestellt"], "hinweis": "stellen – gestellt"},
+    {"id": "stehen-perfekt", "stichwort": "stehen (Perfekt)", "satz": "Die Vase hat jahrelang im Regal ___ (stellen/stehen).", "antworten": ["gestanden"], "hinweis": "stehen – gestanden"},
+    {"id": "setzen-perfekt", "stichwort": "setzen (Perfekt)", "satz": "Er hat sich ganz nach hinten ___ (setzen/sitzen).", "antworten": ["gesetzt"], "hinweis": "sich setzen – gesetzt"},
+    {"id": "sitzen-perfekt", "stichwort": "sitzen (Perfekt)", "satz": "Wir haben stundenlang im Café ___ (setzen/sitzen).", "antworten": ["gesessen"], "hinweis": "sitzen – gesessen"},
+    {"id": "haengen-etwas-aufhaengen", "stichwort": "hängen (etwas aufhängen)", "satz": "Wir haben die Wäsche in den Garten ___ (hängen).", "antworten": ["gehängt"], "hinweis": "transitiv: hängen – hängte – gehängt"},
+    {"id": "haengen-sich-befinden", "stichwort": "hängen (sich befinden)", "satz": "Das Bild hat schief an der Wand ___ (hängen).", "antworten": ["gehangen"], "hinweis": "intransitiv: hängen – hing – gehangen"},
+    {"id": "liegen-praeteritum", "stichwort": "liegen (Präteritum)", "satz": "Gestern ___ (liegen) ich den ganzen Tag im Bett.", "antworten": ["lag"], "hinweis": "liegen – lag – gelegen"},
+    {"id": "legen-praeteritum", "stichwort": "legen (Präteritum)", "satz": "Gestern Abend ___ (legen) sie das Handy auf den Tisch und ging schlafen.", "antworten": ["legte"], "hinweis": "legen – legte – gelegt"},
+    {"id": "erschrecken-jemanden", "stichwort": "erschrecken (jemanden)", "satz": "Du hast mich ___ (erschrecken)!", "antworten": ["erschreckt"], "hinweis": "jemanden erschrecken – erschreckte – erschreckt (haben)"},
+    {"id": "erschrecken-selbst", "stichwort": "erschrecken (selbst)", "satz": "Ich bin furchtbar ___ (erschrecken).", "antworten": ["erschrocken"], "hinweis": "erschrecken (Angst bekommen) – erschrak – erschrocken (sein)"},
+    {"id": "sinken", "stichwort": "sinken", "satz": "Die Preise sind im letzten Jahr ___ (sinken/senken).", "antworten": ["gesunken"], "hinweis": "sinken (von selbst) – sank – gesunken"},
+    {"id": "senken", "stichwort": "senken", "satz": "Der Händler hat die Preise ___ (sinken/senken).", "antworten": ["gesenkt"], "hinweis": "senken (etwas niedriger machen) – senkte – gesenkt"},
+    {"id": "seid", "stichwort": "seid", "englisch": "seid oder seit?", "satz": "Wo ___ ihr so lange gewesen?", "antworten": ["seid"], "hinweis": "seid = Verb sein (ihr seid)", "item": "perfekt-hilfsverb"},
+    {"id": "seit", "stichwort": "seit", "englisch": "seid oder seit?", "satz": "Wir kennen uns ___ der Schulzeit.", "antworten": ["seit"], "hinweis": "seit = Präposition der Zeit", "item": "temporale-praepositionen"},
+    {"id": "wider", "stichwort": "wider", "englisch": "wider oder wieder?", "satz": "Er hat dem Vorschlag sofort ___sprochen.", "antworten": ["wider"], "hinweis": "wider = gegen (widersprechen)", "item": "verbpraefixe"},
+    {"id": "wieder", "stichwort": "wieder", "englisch": "wider oder wieder?", "satz": "Kannst du das bitte ___holen? Ich habe es nicht verstanden.", "antworten": ["wieder"], "hinweis": "wieder = noch einmal (wiederholen, wiedersehen)", "item": "verbpraefixe"},
+    {"id": "anscheinend", "stichwort": "anscheinend", "englisch": "anscheinend oder scheinbar?", "satz": "Er ist ___ krank – jedenfalls war er heute nicht im Büro.", "antworten": ["anscheinend"], "hinweis": "anscheinend: wahrscheinlich ist es so", "item": "satzadverbien"},
+    {"id": "scheinbar", "stichwort": "scheinbar", "englisch": "anscheinend oder scheinbar?", "satz": "Die Aufgabe ist nur ___ einfach – in Wirklichkeit ist sie schwer.", "antworten": ["scheinbar"], "hinweis": "scheinbar: es sieht nur so aus, stimmt aber nicht", "item": "satzadverbien"}
+  ]
+}

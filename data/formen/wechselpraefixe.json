@@ -1,0 +1,21 @@
+{
+  "set": "wechselpraefixe",
+  "title": "Trennbar oder untrennbar",
+  "kind": "satz",
+  "item": "wechselpraefixe",
+  "gruppe": "Verben",
+  "forms": [
+    {"id": "uebersetzen-sprache", "stichwort": "übersetzen (Sprache)", "satz": "Sie hat den Brief ins Englische ___ (übersetzen).", "antworten": ["übersetzt"], "hinweis": "untrennbar: übersetzen – übersetzt"},
+    {"id": "uebersetzen-ans-ufer", "stichwort": "übersetzen (ans Ufer)", "satz": "Die Fähre hat uns ans andere Ufer ___ (übersetzen).", "antworten": ["übergesetzt"], "hinweis": "trennbar: übersetzen – übergesetzt"},
+    {"id": "umfahren-ausweichen", "stichwort": "umfahren (ausweichen)", "satz": "Wir haben den Stau großräumig ___ (umfahren).", "antworten": ["umfahren"], "hinweis": "untrennbar: um etwas herumfahren – umfahren"},
+    {"id": "umfahren-umstossen", "stichwort": "umfahren (umstoßen)", "satz": "Der Lkw hat ein Verkehrsschild ___ (umfahren).", "antworten": ["umgefahren"], "hinweis": "trennbar: umstoßen – umgefahren"},
+    {"id": "wiederholen", "stichwort": "wiederholen", "satz": "Der Lehrer hat die Frage noch einmal ___ (wiederholen).", "antworten": ["wiederholt"], "hinweis": "untrennbar: wiederholen – wiederholt"},
+    {"id": "unterhalten", "stichwort": "unterhalten", "satz": "Wir haben uns lange über den Urlaub ___ (unterhalten).", "antworten": ["unterhalten"], "hinweis": "untrennbar: sich unterhalten – unterhalten"},
+    {"id": "durchschauen", "stichwort": "durchschauen", "satz": "Ich habe seinen Trick sofort ___ (durchschauen).", "antworten": ["durchschaut"], "hinweis": "untrennbar: durchschauen (= erkennen) – durchschaut"},
+    {"id": "ueberlegen", "stichwort": "überlegen", "satz": "Hast du dir das gut ___ (überlegen)?", "antworten": ["überlegt"], "hinweis": "untrennbar: sich etwas überlegen – überlegt"},
+    {"id": "umziehen", "stichwort": "umziehen", "satz": "Wir sind letztes Jahr nach Hamburg ___ (umziehen).", "antworten": ["umgezogen"], "hinweis": "trennbar: umziehen – umgezogen"},
+    {"id": "unterschreiben", "stichwort": "unterschreiben", "satz": "Hast du den Vertrag schon ___ (unterschreiben)?", "antworten": ["unterschrieben"], "hinweis": "untrennbar: unterschreiben – unterschrieben"},
+    {"id": "uebernehmen", "stichwort": "übernehmen", "satz": "Sie hat die Leitung des Projekts ___ (übernehmen).", "antworten": ["übernommen"], "hinweis": "untrennbar: übernehmen – übernommen"},
+    {"id": "untergehen", "stichwort": "untergehen", "satz": "Die Sonne ist schon ___ (untergehen).", "antworten": ["untergegangen"], "hinweis": "trennbar: untergehen – untergegangen"}
+  ]
+}

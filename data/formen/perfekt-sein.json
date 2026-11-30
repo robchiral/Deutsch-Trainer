@@ -1,0 +1,27 @@
+{
+  "set": "perfekt-sein",
+  "title": "Perfekt mit haben oder sein",
+  "kind": "satz",
+  "item": "perfekt-hilfsverb",
+  "gruppe": "Verben",
+  "forms": [
+    {"id": "reisen", "stichwort": "reisen", "satz": "Wir ___ letztes Jahr nach Japan gereist.", "antworten": ["sind"], "hinweis": "Ortswechsel → sein"},
+    {"id": "passieren", "stichwort": "passieren", "satz": "Was ___ denn passiert?", "antworten": ["ist"], "hinweis": "passieren → sein"},
+    {"id": "begegnen", "stichwort": "begegnen", "satz": "Ich ___ ihm zufällig im Park begegnet.", "antworten": ["bin"], "hinweis": "begegnen → sein (trotz Dativobjekt)"},
+    {"id": "folgen", "stichwort": "folgen", "satz": "Der Hund ___ uns bis nach Hause gefolgt.", "antworten": ["ist"], "hinweis": "folgen → sein"},
+    {"id": "aufwachen", "stichwort": "aufwachen", "satz": "Ich ___ heute schon um fünf aufgewacht.", "antworten": ["bin"], "hinweis": "Zustandsveränderung → sein"},
+    {"id": "umziehen", "stichwort": "umziehen", "satz": "Wir ___ im Mai nach Leipzig umgezogen.", "antworten": ["sind"], "hinweis": "Ortswechsel → sein"},
+    {"id": "landen", "stichwort": "landen", "satz": "Das Flugzeug ___ pünktlich gelandet.", "antworten": ["ist"], "hinweis": "landen → sein"},
+    {"id": "wandern", "stichwort": "wandern", "satz": "Am Wochenende ___ wir fünf Stunden gewandert.", "antworten": ["sind"], "hinweis": "Fortbewegung → sein"},
+    {"id": "klettern", "stichwort": "klettern", "satz": "Die Kinder ___ auf den Baum geklettert.", "antworten": ["sind"], "hinweis": "Ortswechsel → sein"},
+    {"id": "verreisen", "stichwort": "verreisen", "satz": "Unsere Nachbarn ___ für zwei Wochen verreist.", "antworten": ["sind"], "hinweis": "verreisen → sein"},
+    {"id": "erscheinen", "stichwort": "erscheinen", "satz": "Das Buch ___ im März erschienen.", "antworten": ["ist"], "hinweis": "erscheinen → sein"},
+    {"id": "explodieren", "stichwort": "explodieren", "satz": "In der Fabrik ___ ein Kessel explodiert.", "antworten": ["ist"], "hinweis": "Zustandsveränderung → sein"},
+    {"id": "fahren-jemanden", "stichwort": "fahren (jemanden)", "satz": "Ich ___ meine Mutter zum Arzt gefahren.", "antworten": ["habe"], "hinweis": "fahren mit Akkusativobjekt → haben"},
+    {"id": "fahren-selbst", "stichwort": "fahren (selbst)", "satz": "Wir ___ mit dem Zug nach Wien gefahren.", "antworten": ["sind"], "hinweis": "fahren ohne Objekt (Ortswechsel) → sein"},
+    {"id": "anfangen", "stichwort": "anfangen", "satz": "Der Film ___ schon angefangen.", "antworten": ["hat"], "hinweis": "anfangen → haben (nicht: ist angefangen)"},
+    {"id": "beginnen", "stichwort": "beginnen", "satz": "Der Kurs ___ gestern begonnen.", "antworten": ["hat"], "hinweis": "beginnen → haben"},
+    {"id": "aufhoeren", "stichwort": "aufhören", "satz": "Es ___ endlich aufgehört zu regnen.", "antworten": ["hat"], "hinweis": "aufhören → haben"},
+    {"id": "abnehmen", "stichwort": "abnehmen", "satz": "Ich ___ im Urlaub drei Kilo abgenommen.", "antworten": ["habe"], "hinweis": "abnehmen → haben"}
+  ]
+}
