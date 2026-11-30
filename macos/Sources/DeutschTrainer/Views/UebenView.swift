@@ -557,6 +557,12 @@ struct UebenView: View {
                             .foregroundStyle(Theme.muted)
                     }
                     HStack(spacing: 10) {
+                        if let n = stats?.stubborn_open, n > 0 {
+                            Button("Hartnäckig (\(n))") {
+                                app.navigate(to: .fehler(tab: .hartnaeckig))
+                            }
+                            .buttonStyle(AppSecondaryButtonStyle())
+                        }
                         if aheadCount > 0 {
                             Button("Vorausüben") {
                                 app.navigate(to: .ueben(filter: filter, ahead: true))

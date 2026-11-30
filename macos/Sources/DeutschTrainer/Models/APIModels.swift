@@ -34,6 +34,7 @@ struct StatsResponse: Codable {
     var forms_counts: QueueCounts
     var forms_progress: FormsProgress
     var error_practice_open: Int
+    var stubborn_open: Int?
     var open_passage: PassageSummary?
     var today: TodayStats
     var bank: BankStats
@@ -94,6 +95,7 @@ struct ActivityDay: Codable, Identifiable {
     var day: Int64
     var drill: Int?
     var repair: Int?
+    var stubborn: Int?
     var translate: Int?
     var bank: Int?
     var form: Int?
@@ -104,7 +106,7 @@ struct ActivityDay: Codable, Identifiable {
     var correct: Int?
 
     var writeTotal: Int { (write ?? 0) + (sentence ?? 0) + (read ?? 0) }
-    var drillTotal: Int { (drill ?? 0) + (repair ?? 0) }
+    var drillTotal: Int { (drill ?? 0) + (repair ?? 0) + (stubborn ?? 0) }
     var total: Int { drillTotal + (bank ?? 0) + (translate ?? 0) + (form ?? 0) + writeTotal + (talk ?? 0) }
 }
 
@@ -414,7 +416,6 @@ struct FormSetSummary: Codable, Identifiable {
     var learned: Int
     var mature: Int?
     var due: Int
-    var hard: Bool?
 }
 
 struct FormsOverviewResponse: Codable {
@@ -822,6 +823,104 @@ struct ErrorPracticeAnswerResponse: Codable {
 struct ErrorPracticeReopenResponse: Codable {
     var ok: Bool
     var remaining: Int
+}
+
+// MARK: - Hartnäckig (stubborn items)
+
+struct StubbornDay: Codable {
+    var day: Int64
+    var ok: Bool
+}
+
+struct StubbornMiss: Codable {
+    var wrong: String
+    var right: String
+    var count: Int
+    var task: String?
+}
+
+struct StubbornItem: Codable, Identifiable {
+    var id: Int64
+    var kind: String
+    var target: String
+    var label: String
+    var group: String
+    var sub: String
+    var misses: Int
+    var cold_days: Int
+    var ok_since_miss: Int
+    var needed: Int
+    var days: [StubbornDay]
+    var typical: [StubbornMiss]
+    var muster: String?
+    var practiced_today: Bool
+    var rounds: Int
+}
+
+struct StubbornOverviewResponse: Codable {
+    var items: [StubbornItem]
+    var open: Int
+    var practiced_today: Int
+    var ai_ready: Bool
+}
+
+struct StubbornContrast: Codable {
+    var wendung: String
+    var beispiel: String
+}
+
+struct StubbornTask: Codable, Identifiable {
+    var id: Int { index }
+    var index: Int
+    var fokus: String
+    var exercise: BankExercise
+}
+
+struct StubbornFormInfo: Codable {
+    var solution: String
+    var hinweis: String?
+}
+
+struct StubbornRoundResponse: Codable {
+    var item: StubbornItem
+    var muster: String
+    var erklaerung: String
+    var kontrast: [StubbornContrast]
+    var aufgaben: [StubbornTask]
+    var eigener_satz: String
+    var card: CardInfo?
+    var form: StubbornFormInfo?
+}
+
+struct StubbornAnswerResponse: Codable {
+    var attempt_id: Int64
+    var passed: Bool
+    var verdict: String
+    var note: String?
+    var solution: String
+    var expected: String?
+    var alternatives: [String]?
+    var gaps: [GapResult]?
+    var explanation: String?
+    var ai: DrillFeedback?
+    var ai_answer: String?
+    var ai_accepted: Bool?
+    var can_recheck: Bool?
+}
+
+struct StubbornSentenceResponse: Codable {
+    var attempt_id: Int64
+    var passed: Bool
+    var answer: String
+    var ai: DrillFeedback
+    var beispiel: String?
+}
+
+struct StubbornFinishResponse: Codable {
+    var ok: Bool
+    var next_id: Int64?
+    var next_label: String?
+    var open: Int
 }
 
 struct ErrorHistoryEntry: Codable, Identifiable {

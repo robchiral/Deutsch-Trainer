@@ -1090,6 +1090,117 @@ Instruction: {instruction}\nExercise: {prompt}\nModel solution (one valid option
     (system, user)
 }
 
+// ---------- stubborn items (Hartnäckig) ----------
+
+/// An item the learner confuses with the stubborn one.
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Contrast {
+    pub wendung: String,
+    pub beispiel: String,
+}
+
+/// One practice round for an item the learner keeps missing; `aufgaben` are raw exercise objects
+/// (validated and converted in `stubborn.rs`).
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct StubbornPrep {
+    pub muster: String,
+    pub erklaerung: String,
+    pub kontrast: Vec<Contrast>,
+    pub aufgaben: Vec<serde_json::Value>,
+    pub eigener_satz: String,
+    pub beispiel: String,
+}
+
+/// Prepares a practice round for an item missed on the first try of the day again and again: a name for the
+/// persistent mistake, an explanation of the interference behind it, confusable items, fresh exercises
+/// (target and contrast interleaved), and one own sentence. `evidence` describes the item and the learner's real
+/// wrong answers; `grammar_topic` allows sentence-level exercise types.
+pub fn stubborn_prepare(evidence: &str, grammar_topic: bool, avoid: &[String], retry_note: Option<&str>) -> (String, String) {
+    let mut types = vec![error_practice_type_spec("luecke", false), error_practice_type_spec("fehler", false)];
+    if grammar_topic {
+        types.push(error_practice_type_spec("umformen", false));
+        types.push(error_practice_type_spec("satzbau", false));
+    }
+    let allowed = if grammar_topic {
+        "\"luecke\" (default), \"fehler\" (one sentence containing exactly the learner's typical mistake, in a new context), \
+\"umformen\" (when the point only shows in a whole-sentence rewrite, e.g. adding a correlate or changing a clause), \
+\"satzbau\" (word-order points)"
+    } else {
+        "\"luecke\" (default; for fixed prepositions two gaps – preposition and the inflected article/pronoun – with the base form in \
+parentheses, e.g. `Sie bittet ihren Nachbarn ___ ___ (die) Hilfe.` → [[\"um\"], [\"die\"]]; for nouns test article and/or plural in \
+context with a short cue, e.g. `Nach dem Essen wasche ich mir ___ ___ (Hand, Plural).` → [[\"die\"], [\"Hände\"]]; for verbs state the \
+tense in 'instruction'), \"fehler\" (one sentence containing exactly the learner's typical mistake, in a new context)"
+    };
+    let system = format!(
+        "Experienced German teacher helping a learner break a persistent mistake. {LEARNER}\n\
+The learner keeps missing ONE item: wrong on the first try of the day on several days, right a few minutes later after seeing the \
+solution, wrong again the next day. Repeating the same card has not helped. Prepare one short practice round that works differently: \
+name the exact mistake, explain why it happens, contrast it with what it gets confused with, then practise it in new sentences.\n\
+1. 'muster': the learner's persistent mistake as a short concrete German label (≤10 words) taken from the evidence, e.g. \
+\"„bitten nach“ statt „bitten um“\", \"Plural „Händer“ statt „Hände“\", \"„darauf“ fehlt vor dem dass-Satz\".\n\
+2. 'erklaerung': 2–3 short sentences in {EXPLAIN_LANG}, starting from the learner's actual answer (quote it): the rule; why \
+exactly this mistake happens (what it is confused with – a similar verb or rule, a false analogy, an English pattern); one \
+concrete memory hook. If the learner's answer is itself correct German with a different meaning (e.g. without \"darauf\", \
+\"Ich freue mich, dass …\" means \"sich freuen über\" instead of \"sich freuen auf\"), say exactly that – it is often why the \
+mistake keeps coming back. No generic study advice.\n\
+3. 'kontrast': 0–2 items the learner most likely confuses it with, each with one short natural example sentence \
+(e.g. {{\"wendung\": \"fragen nach + Dat\", \"beispiel\": \"Er fragt nach dem Weg.\"}}). [] if there is no real confusable item – \
+never invent one.\n\
+4. 'aufgaben': exactly 4 exercises, each with \"fokus\": \"ziel\" (tests the stubborn item) or \"kontrast\" (tests the first \
+'kontrast' item). Order: ziel, kontrast, ziel, ziel – or four times ziel when 'kontrast' is empty. Each in a different everyday \
+context, never the card sentence or an example from the evidence. In every \"ziel\" exercise the learner's typical wrong answer must \
+be wrong, so only getting the stubborn point right solves it. When target and contrast could both fit grammatically (e.g. \
+\"sich freuen auf/über\"), the context must rule out the other reading (a time cue like \"gestern\" or \"nächste Woche\"). \
+Allowed types: {allowed}.\n\
+5. 'eigener_satz': one German task asking for ONE own sentence that needs the item, in a concrete situation (e.g. \"Schreib einen \
+Satz, in dem du deine Nachbarin um Hilfe beim Umzug bittest.\"); 'beispiel': one natural model answer.\n\
+Rules for the exercises:\n{ERROR_PRACTICE_SHARED_RULES}\n\
+- 'explanation' of each exercise: 1–2 concise sentences in {EXPLAIN_LANG} stating the concrete rule.\n\n\
+Exercise type specs:\n{}\n\n\
+JSON only: {{\"muster\": \"...\", \"erklaerung\": \"...\", \"kontrast\": [{{\"wendung\": \"...\", \"beispiel\": \"...\"}}], \
+\"aufgaben\": [{{\"fokus\": \"ziel\", \"type\": \"...\", ...all required fields for that type...}}], \"eigener_satz\": \"...\", \
+\"beispiel\": \"...\"}}",
+        types.join("\n\n"),
+    );
+    let mut user = evidence.to_string();
+    if !avoid.is_empty() {
+        user.push_str("\n\nEarlier rounds used these sentences – write completely different ones:");
+        for p in avoid {
+            let short: String = p.chars().take(110).collect();
+            user.push_str(&format!("\n- {short}"));
+        }
+    }
+    if let Some(err) = retry_note {
+        user.push_str(&format!("\n\nPrevious attempt failed validation ({err}) – fix this strictly."));
+    }
+    (system, user)
+}
+
+/// Grades the own sentence that closes a Hartnäckig round (same shape as `DrillFeedback`).
+pub fn stubborn_sentence_grade(muster: &str, erklaerung: &str, task: &str, beispiel: &str, answer: &str, tags: &str) -> (String, String) {
+    let prefix = grading_prefix(tags);
+    let system = format!(
+        "{prefix}Task: grade one sentence the learner wrote freely to practise a point they keep getting wrong.\n\
+1. 'meaning_ok': false only if the sentence ignores the task or makes no sense; 'meaning_note' = 1 sentence stating why \
+(\"\" if true).\n\
+2. 'errors': 1 entry per atomic error (never merge two).\n\
+3. 'corrected': learner's sentence with ONLY the fixes from 'errors' applied (no style edits; unchanged if 'errors' is empty).\n\
+4. 'target': judge only the practised point: \"correct\", \"partial\" (used with an error inside it), \"incorrect\" (the \
+persistent mistake again or another wrong form), \"avoided\" (not used).\n\
+5. 'comment': 1–2 sentences on the practised point.\n\
+JSON only, keys in order:\n\
+{{\"meaning_ok\": true, \"meaning_note\": \"\", \"target\": \"...\", \"errors\": [{{\"wrong\": \"...\", \"right\": \"...\", \
+\"tag\": \"...\", \"explanation\": \"...\"}}], \"corrected\": \"...\", \"comment\": \"...\"}}"
+    );
+    let user = format!(
+        "Practised point: {muster}\nRule: {erklaerung}\nTask: {task}\nModel answer (one valid option): {beispiel}\n\n\
+Learner's sentence:\n{answer}"
+    );
+    (system, user)
+}
+
 // ---------- back-translation ----------
 
 #[derive(Debug, Default, Serialize, Deserialize)]

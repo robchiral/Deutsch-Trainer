@@ -42,11 +42,13 @@ enum LehrplanTab: String, CaseIterable, Hashable {
 
 enum FehlerTab: String, CaseIterable, Hashable {
     case ueben
+    case hartnaeckig
     case verlauf
 
     var label: String {
         switch self {
         case .ueben: return "Gezielt üben"
+        case .hartnaeckig: return "Hartnäckig"
         case .verlauf: return "Verlauf"
         }
     }
@@ -106,7 +108,7 @@ enum AppRoute: Equatable, Hashable {
     case translate(id: Int64? = nil)
     case lehrplan(tab: LehrplanTab = .grammatik, focusItemID: String? = nil)
     case wortschatz
-    case fehler(tab: FehlerTab = .ueben, presetDays: Int? = nil, sessionCategory: String? = nil, extraRound: Bool = false)
+    case fehler(tab: FehlerTab = .ueben, presetDays: Int? = nil, sessionCategory: String? = nil, extraRound: Bool = false, stubbornID: Int64? = nil)
     case settings
 
     var sidebarArea: SidebarArea {
@@ -204,6 +206,7 @@ final class AppModel: ObservableObject {
     var cachedFormSets: [FormSetSummary]?
     var cachedVocab: [VocabCard]?
     var cachedErrorOverview: ErrorPracticeOverviewResponse?
+    var cachedStubborn: StubbornOverviewResponse?
 
     var badges: BadgesResponse? { badgeStore.badges }
 
@@ -320,6 +323,7 @@ final class AppModel: ObservableObject {
         cachedFormSets = nil
         cachedVocab = nil
         cachedErrorOverview = nil
+        cachedStubborn = nil
     }
 
     private func cleanupOnNavigate() {

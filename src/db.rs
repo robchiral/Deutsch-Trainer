@@ -216,6 +216,17 @@ CREATE TABLE IF NOT EXISTS bank_alternatives (
     response TEXT NOT NULL,
     created_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS stubborn (
+    id INTEGER PRIMARY KEY,
+    kind TEXT NOT NULL,
+    target TEXT NOT NULL,
+    prep TEXT,
+    previous_prompts TEXT NOT NULL DEFAULT '[]',
+    rounds INTEGER NOT NULL DEFAULT 0,
+    practiced_at INTEGER,
+    dismissed_at INTEGER,
+    UNIQUE (kind, target)
+);
 "#;
 
 const INDEXES_SCHEMA: &str = r#"
@@ -1668,6 +1679,7 @@ pub fn reset_progress(conn: &Connection) -> Result<()> {
              DELETE FROM form_cards;
              DELETE FROM review_undo;
              DELETE FROM review_log;
+             DELETE FROM stubborn;
              UPDATE chunks SET done_at = NULL;
              UPDATE cards SET state = 0, due = NULL, stability = 0, difficulty = 0, reps = 0, lapses = 0,
                  last_review = NULL, introduced_at = NULL, priority = 0, pre_lapse_s = 0, pre_lapse_d = 0;",
