@@ -913,7 +913,14 @@ pub fn recent_prompts(conn: &Connection, item_id: &str, limit: usize) -> Result<
     Ok(rows
         .filter_map(|r| r.ok())
         .filter_map(|p| serde_json::from_str::<serde_json::Value>(&p).ok())
-        .filter_map(|v| v["prompt"].as_str().map(str::to_string))
+        .filter_map(|v| {
+            v["prompt"]
+                .as_str()
+                .or_else(|| v["exercise"]["text"].as_str().filter(|s| !s.is_empty()))
+                .or_else(|| v["exercise"]["source"].as_str().filter(|s| !s.is_empty()))
+                .or_else(|| v["exercise"]["solutions"][0].as_str().filter(|s| !s.is_empty()))
+                .map(str::to_string)
+        })
         .collect())
 }
 

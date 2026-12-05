@@ -1005,6 +1005,44 @@ const ERROR_PRACTICE_SHARED_RULES: &str = "\
 - Never copy the learner's original sentence or grammar examples verbatim — invent a fresh sentence.\n\
 - Self-check before outputting: (1) Verify the final solved German sentence is 100% grammatical with every required subject, verb, article, and case (for 'fehler', mentally splice EVERY entry of 'correct' in place of 'wrong' and check surrounding case/gender agreement; for 'satzbau', check 'prefix + solution + suffix' has no dropped subject or word). (2) Verify no other tense, auxiliary, or natural word fits the prompt without being listed in answers.";
 
+/// Generates a fast, 100% German local-graded Üben follow-up exercise (`luecke`, `fehler`,
+/// `satzbau`, or `umformen`) targeting the exact mistake the learner just made.
+pub fn drill_follow_up(item: &Item, miss: &Miss, ex_type: &str, avoid: &[String], retry_note: Option<&str>) -> (String, String) {
+    let type_spec = error_practice_type_spec(ex_type, false);
+    let system = format!(
+        "Experienced German teacher writing ONE fast, 100% German Üben-style follow-up exercise after a miss. {LEARNER}\n\
+The learner just missed ONE specific grammar point in Üben. Write a fresh everyday exercise that targets the EXACT same \
+rule/trap in a completely new sentence so the learner's previous wrong pattern would fail here and only fixing it solves the task.\n\
+Rules:\n{ERROR_PRACTICE_SHARED_RULES}\n\
+- 'explanation': 1–2 concise sentences in {EXPLAIN_LANG} stating the concrete rule.\n\n\
+{type_spec}\n\nJSON only."
+    );
+    let mut user = format!(
+        "Grammar topic: {} ({}), {}\nRule: {}\nExamples (do NOT copy): {}\n\n\
+Missed exercise: {}\nLearner's wrong answer: {}\nExpected solution: {}\nWhy: {}",
+        item.title,
+        item.kurz,
+        item.level,
+        item.rule,
+        item.examples.join(" | "),
+        miss.task,
+        miss.answer,
+        miss.solution,
+        miss.explanation,
+    );
+    if !avoid.is_empty() {
+        user.push_str("\n\nAvoid earlier follow-up sentences (write a completely different context):");
+        for p in avoid {
+            let short: String = p.chars().take(110).collect();
+            user.push_str(&format!("\n- {short}"));
+        }
+    }
+    if let Some(err) = retry_note {
+        user.push_str(&format!("\n\nPrevious attempt failed validation ({err}) – fix this strictly."));
+    }
+    (system, user)
+}
+
 /// Generates a 100% German Üben-style exercise (`luecke`, `fehler`, `satzbau`, or `umformen`) targeting one error or idiomatic upgrade.
 pub fn error_practice_generate(
     target: &ErrorFocus<'_>,
@@ -1113,10 +1151,10 @@ pub struct StubbornPrep {
     pub beispiel: String,
 }
 
-/// Prepares a practice round for an item missed on the first try of the day again and again: a name for the
-/// persistent mistake, an explanation of the interference behind it, confusable items, fresh exercises
-/// (target and contrast interleaved), and one own sentence. `evidence` describes the item and the learner's real
-/// wrong answers; `grammar_topic` allows sentence-level exercise types.
+/// Prepares a compact local-only practice round for an item missed on the first try of the day again and again:
+/// a name for the persistent mistake, a concise explanation of the interference behind it, confusable items, and
+/// 3 fresh local-graded exercises (target and contrast interleaved). `evidence` describes the item and the learner's
+/// real wrong answers; `grammar_topic` allows sentence-level exercise types.
 pub fn stubborn_prepare(evidence: &str, grammar_topic: bool, avoid: &[String], retry_note: Option<&str>) -> (String, String) {
     let mut types = vec![error_practice_type_spec("luecke", false), error_practice_type_spec("fehler", false)];
     if grammar_topic {
@@ -1136,32 +1174,28 @@ tense in 'instruction'), \"fehler\" (one sentence containing exactly the learner
     let system = format!(
         "Experienced German teacher helping a learner break a persistent mistake. {LEARNER}\n\
 The learner keeps missing ONE item: wrong on the first try of the day on several days, right a few minutes later after seeing the \
-solution, wrong again the next day. Repeating the same card has not helped. Prepare one short practice round that works differently: \
-name the exact mistake, explain why it happens, contrast it with what it gets confused with, then practise it in new sentences.\n\
+solution, wrong again the next day. Repeating the same card has not helped. Prepare one compact, fast practice round: \
+name the exact mistake, explain why it happens, contrast it with what it gets confused with, then practise it in 3 crisp sentences.\n\
 1. 'muster': the learner's persistent mistake as a short concrete German label (≤10 words) taken from the evidence, e.g. \
 \"„bitten nach“ statt „bitten um“\", \"Plural „Händer“ statt „Hände“\", \"„darauf“ fehlt vor dem dass-Satz\".\n\
-2. 'erklaerung': 2–3 short sentences in {EXPLAIN_LANG}, starting from the learner's actual answer (quote it): the rule; why \
-exactly this mistake happens (what it is confused with – a similar verb or rule, a false analogy, an English pattern); one \
-concrete memory hook. If the learner's answer is itself correct German with a different meaning (e.g. without \"darauf\", \
-\"Ich freue mich, dass …\" means \"sich freuen über\" instead of \"sich freuen auf\"), say exactly that – it is often why the \
-mistake keeps coming back. No generic study advice.\n\
+2. 'erklaerung': 2 concise sentences in {EXPLAIN_LANG}, starting from the learner's actual answer (quote it): the rule, what \
+it is confused with (similar verb/rule, false analogy, English pattern), and one concrete memory hook. If the learner's answer \
+is itself correct German with a different meaning (e.g. without \"darauf\", \"Ich freue mich, dass …\" means \"sich freuen über\" \
+instead of \"sich freuen auf\"), say exactly that. No filler or generic study advice.\n\
 3. 'kontrast': 0–2 items the learner most likely confuses it with, each with one short natural example sentence \
 (e.g. {{\"wendung\": \"fragen nach + Dat\", \"beispiel\": \"Er fragt nach dem Weg.\"}}). [] if there is no real confusable item – \
 never invent one.\n\
-4. 'aufgaben': exactly 4 exercises, each with \"fokus\": \"ziel\" (tests the stubborn item) or \"kontrast\" (tests the first \
-'kontrast' item). Order: ziel, kontrast, ziel, ziel – or four times ziel when 'kontrast' is empty. Each in a different everyday \
+4. 'aufgaben': exactly 3 exercises, each with \"fokus\": \"ziel\" (tests the stubborn item) or \"kontrast\" (tests the first \
+'kontrast' item). Order: ziel, kontrast, ziel – or three times ziel when 'kontrast' is empty. Each in a different everyday \
 context, never the card sentence or an example from the evidence. In every \"ziel\" exercise the learner's typical wrong answer must \
 be wrong, so only getting the stubborn point right solves it. When target and contrast could both fit grammatically (e.g. \
 \"sich freuen auf/über\"), the context must rule out the other reading (a time cue like \"gestern\" or \"nächste Woche\"). \
 Allowed types: {allowed}.\n\
-5. 'eigener_satz': one German task asking for ONE own sentence that needs the item, in a concrete situation (e.g. \"Schreib einen \
-Satz, in dem du deine Nachbarin um Hilfe beim Umzug bittest.\"); 'beispiel': one natural model answer.\n\
 Rules for the exercises:\n{ERROR_PRACTICE_SHARED_RULES}\n\
 - 'explanation' of each exercise: 1–2 concise sentences in {EXPLAIN_LANG} stating the concrete rule.\n\n\
 Exercise type specs:\n{}\n\n\
 JSON only: {{\"muster\": \"...\", \"erklaerung\": \"...\", \"kontrast\": [{{\"wendung\": \"...\", \"beispiel\": \"...\"}}], \
-\"aufgaben\": [{{\"fokus\": \"ziel\", \"type\": \"...\", ...all required fields for that type...}}], \"eigener_satz\": \"...\", \
-\"beispiel\": \"...\"}}",
+\"aufgaben\": [{{\"fokus\": \"ziel\", \"type\": \"...\", ...all required fields for that type...}}]}}",
         types.join("\n\n"),
     );
     let mut user = evidence.to_string();
@@ -1410,6 +1444,8 @@ mod tag_rule_tests {
         let (sys, user_fu) = drill_generate(&item, "translate", "Sport und Fitness", &[], &[], Some(&miss));
         assert!(sys.contains("Do NOT add fake addressees") && sys.contains("Self-check before outputting"));
         assert!(user_fu.contains("use only translate or transform") && user_fu.contains("man im Dativ: einem."));
+        let (fsys, fusr) = drill_follow_up(&item, &miss, "luecke", &[], None);
+        assert!(fsys.contains("Strictly German") && fsys.contains("\"luecke\"") && fusr.contains("man im Dativ: einem."));
         let (_, user_reg) = drill_generate(&item, "situation", "Sport und Fitness", &[], &[], None);
         assert!(!user_reg.contains("use only translate or transform") && user_reg.contains("switch to transform"));
     }
