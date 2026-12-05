@@ -108,7 +108,7 @@ enum AppRoute: Equatable, Hashable {
     case translate(id: Int64? = nil)
     case lehrplan(tab: LehrplanTab = .grammatik, focusItemID: String? = nil)
     case wortschatz
-    case fehler(tab: FehlerTab = .ueben, presetDays: Int? = nil, sessionCategory: String? = nil, extraRound: Bool = false, stubbornID: Int64? = nil)
+    case fehler(tab: FehlerTab = .ueben, presetDays: Int? = nil, sessionCategory: String? = nil, extraRound: Bool = false, stubbornID: Int64? = nil, stubbornChain: Bool = false)
     case settings
 
     var sidebarArea: SidebarArea {

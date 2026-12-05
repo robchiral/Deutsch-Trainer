@@ -45,7 +45,7 @@ pub fn pick_exercise<'a>(bank: &'a Bank, seen: &HashMap<String, (i64, bool)>, it
 }
 
 /// Human-readable answer text for history and error logs.
-fn response_text(ex: &Exercise, r: &Value) -> String {
+pub(crate) fn response_text(ex: &Exercise, r: &Value) -> String {
     fn numbers(v: &Value) -> Vec<u64> {
         v.as_array().map(|a| a.iter().filter_map(Value::as_u64).collect()).unwrap_or_default()
     }
@@ -74,7 +74,7 @@ fn response_text(ex: &Exercise, r: &Value) -> String {
 
 /// Suggested FSRS rating from verdict, hint usage, and speed. Auto-Easy requires an
 /// established card (reps >= 2, stability >= 7 d) and excludes multiple-choice.
-fn suggest(verdict: Verdict, hint: bool, kind: &str, ms: u64, state: i64, reps: i64, stability: f64) -> (u8, &'static str) {
+pub(crate) fn suggest(verdict: Verdict, hint: bool, kind: &str, ms: u64, state: i64, reps: i64, stability: f64) -> (u8, &'static str) {
     let fast_ms: u64 = match kind {
         "auswahl" => 0,
         "luecke" => 8_000,

@@ -269,6 +269,7 @@ struct DrillNextResponse: Codable {
     var done: Bool?
     var card: CardInfo?
     var bank: BankExercise?
+    var follow_up_id: Int64?
     var exercise: AIDrillExercise?
     var ai: Bool?
     var early: Bool?
@@ -316,6 +317,7 @@ struct BankAnswerResponse: Codable {
     var pace: String?
     var intervals: [String]
     var can_accept: Bool?
+    var can_recheck: Bool?
 
     // Merged client-side after on-demand AI check / manual accept
     var ai: DrillFeedback?
@@ -887,7 +889,9 @@ struct StubbornRoundResponse: Codable {
     var erklaerung: String
     var kontrast: [StubbornContrast]
     var aufgaben: [StubbornTask]
-    var eigener_satz: String
+    var eigener_satz: String?
+    var next_id: Int64?
+    var next_label: String?
     var card: CardInfo?
     var form: StubbornFormInfo?
 }

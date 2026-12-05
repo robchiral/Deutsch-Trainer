@@ -34,7 +34,9 @@ fn collect(st: &Shared, now: i64) -> anyhow::Result<Evidence> {
     let (own_texts, talk_messages, rows, bank_rows, tag_rows) = {
         let db = st.db();
         let own_texts: i64 = db.query_row(
-            &format!("SELECT COUNT(*) FROM attempts WHERE kind IN {FREE_KINDS_SQL} AND created_at >= ?1"),
+            &format!(
+                "SELECT COUNT(*) FROM attempts WHERE kind IN {FREE_KINDS_SQL} AND COALESCE(json_extract(feedback, '$.local'), 0) = 0 AND created_at >= ?1"
+            ),
             [since],
             |r| r.get(0),
         )?;
@@ -61,7 +63,7 @@ fn collect(st: &Shared, now: i64) -> anyhow::Result<Evidence> {
         let fill = 40i64.saturating_sub(selected.len() as i64);
         if fill > 0 {
             selected.extend(pull(
-                "SELECT id, kind, answer, feedback FROM attempts WHERE kind IN ('translate', 'drill') AND created_at >= ?1 ORDER BY id DESC LIMIT ?2",
+                "SELECT id, kind, answer, feedback FROM attempts WHERE kind IN ('translate', 'drill') AND COALESCE(json_extract(feedback, '$.local'), 0) = 0 AND created_at >= ?1 ORDER BY id DESC LIMIT ?2",
                 fill,
             )?);
         }
@@ -143,7 +145,9 @@ pub async fn get(State(st): State<Shared>) -> ApiResult {
     let (own_texts, raw_history) = {
         let db = st.db();
         let own_texts: i64 = db.query_row(
-            &format!("SELECT COUNT(*) FROM attempts WHERE kind IN {FREE_KINDS_SQL} AND created_at >= ?1"),
+            &format!(
+                "SELECT COUNT(*) FROM attempts WHERE kind IN {FREE_KINDS_SQL} AND COALESCE(json_extract(feedback, '$.local'), 0) = 0 AND created_at >= ?1"
+            ),
             [now - WINDOW],
             |r| r.get(0),
         )?;

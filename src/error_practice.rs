@@ -203,6 +203,18 @@ pub(crate) fn is_passed(fb: &DrillFeedback) -> bool {
         && !fb.errors.iter().any(|e| !crate::curriculum::is_mechanical_tag(&e.tag))
 }
 
+/// Picks a fast local-graded exercise type for a grammar topic (used by Üben miss follow-ups).
+pub(crate) fn pick_type_for_tag(tag: &str) -> &'static str {
+    let choices: &[&str] = if WORD_ORDER_TAGS.contains(&tag) {
+        &["satzbau", "satzbau", "fehler"]
+    } else if TRANSFORM_TAGS.contains(&tag) {
+        &["luecke", "luecke", "umformen"]
+    } else {
+        &["luecke", "luecke", "fehler"]
+    };
+    util::pick(choices)
+}
+
 /// Picks a German exercise type (`luecke`, `fehler`, `satzbau`, `umformen`) for the target.
 fn pick_exercise_type(t: &ErrorTarget) -> &'static str {
     let choices: &[&str] = if WORD_ORDER_TAGS.contains(&t.tag.as_str()) {
@@ -471,7 +483,8 @@ struct CandidateBatch {
 fn uncurated_errors_sql(select: &str, order: &str) -> String {
     format!(
         "SELECT {select} FROM errors e JOIN attempts a ON a.id = e.attempt_id
-         WHERE e.created_at >= ?1 AND a.kind IN {FREE_KINDS_SQL} AND e.tag NOT IN {EXCLUDED_TAGS_SQL}
+         WHERE e.created_at >= ?1 AND a.kind IN {FREE_KINDS_SQL}
+           AND COALESCE(json_extract(a.feedback, '$.local'), 0) = 0 AND e.tag NOT IN {EXCLUDED_TAGS_SQL}
            AND NOT EXISTS (SELECT 1 FROM error_curation_log l WHERE l.kind = 'error' AND l.source_id = e.id) {order}"
     )
 }
@@ -480,6 +493,7 @@ fn uncurated_improvements_sql(select: &str, order: &str) -> String {
     format!(
         "SELECT {select} FROM improvements i JOIN attempts a ON a.id = i.attempt_id
          WHERE i.created_at >= ?1 AND a.kind IN {FREE_KINDS_SQL}
+           AND COALESCE(json_extract(a.feedback, '$.local'), 0) = 0
            AND NOT EXISTS (SELECT 1 FROM error_curation_log l WHERE l.kind = 'improvement' AND l.source_id = i.id) {order}"
     )
 }
@@ -1560,7 +1574,11 @@ pub async fn history(State(st): State<Shared>, Query(q): Query<HistoryQuery>) ->
 
         let mut raw_rows: Vec<RawRow> = Vec::new();
         if source != "idiomatic" {
-            let kind_filter = if source == "free" { format!("AND a.kind IN {FREE_KINDS_SQL}") } else { String::new() };
+            let kind_filter = if source == "free" {
+                format!("AND a.kind IN {FREE_KINDS_SQL} AND COALESCE(json_extract(a.feedback, '$.local'), 0) = 0")
+            } else {
+                String::new()
+            };
             let mut stmt = db.prepare(&format!(
                 "SELECT e.id, e.tag, e.wrong, e.correct, e.explanation, e.created_at, a.kind, a.answer
                  FROM errors e JOIN attempts a ON a.id = e.attempt_id
@@ -1585,7 +1603,11 @@ pub async fn history(State(st): State<Shared>, Query(q): Query<HistoryQuery>) ->
         }
 
         {
-            let kind_filter = if source == "all" { String::new() } else { format!("AND a.kind IN {FREE_KINDS_SQL}") };
+            let kind_filter = if source == "all" {
+                String::new()
+            } else {
+                format!("AND a.kind IN {FREE_KINDS_SQL} AND COALESCE(json_extract(a.feedback, '$.local'), 0) = 0")
+            };
             let mut stmt = db.prepare(&format!(
                 "SELECT i.id, i.original, i.better, i.why, i.created_at, a.kind, a.answer
                  FROM improvements i JOIN attempts a ON a.id = i.attempt_id
