@@ -262,6 +262,9 @@ pub(crate) fn validate_generated(ex: &Exercise, expected_type: Option<&str>) -> 
         if let Some(cue) = long_parenthetical_cue(&ex.text) {
             return Err(format!("Klammerhinweis '({cue})' ist zu lang – höchstens 3–5 Wörter als Grundform oder knapper Hinweis"));
         }
+        if let Some(cue) = bank::choice_parenthetical_cue(&ex.text) {
+            return Err(format!("Klammerhinweis '({cue})' enthält Auswahlmöglichkeiten mit '/' – keine Auswahl in einer Lücke vorgeben"));
+        }
     }
     Ok(())
 }
