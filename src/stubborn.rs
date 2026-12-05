@@ -478,15 +478,24 @@ fn spawn_prefetch(st: &Shared, inputs: Vec<GenInput>) {
     }
 }
 
-/// Generation inputs for up to `PREFETCH` open items without a prepared round (skipping `except`).
+/// Unprepared entries within the top `PREFETCH` open items (skipping `except` and in-flight ones)
+/// so repeated visits to the overview never walk down and pre-generate the entire backlog.
+fn prefetch_candidates(list: &[Entry], except: Option<i64>, is_inflight: impl Fn(i64) -> bool) -> Vec<&Entry> {
+    list.iter()
+        .filter(|e| !e.practiced_today && Some(e.row.id) != except)
+        .take(PREFETCH)
+        .filter(|e| e.row.prep.is_none() && !is_inflight(e.row.id))
+        .collect()
+}
+
+/// Generation inputs for unprepared items among the top `PREFETCH` open entries (skipping `except`).
 fn prefetch_inputs(st: &AppState, conn: &Connection, list: &[Entry], except: Option<i64>, now: i64) -> Result<Vec<GenInput>> {
     let settings = db::get_settings(conn)?;
     if !ai::ready_with(conn, &st.llm, &settings, now)? {
         return Ok(Vec::new());
     }
-    list.iter()
-        .filter(|e| !e.practiced_today && e.row.prep.is_none() && Some(e.row.id) != except && !st.is_inflight(&format!("stubborn:{}", e.row.id)))
-        .take(PREFETCH)
+    prefetch_candidates(list, except, |id| st.is_inflight(&format!("stubborn:{id}")))
+        .into_iter()
         .map(|e| gen_input(st, conn, e, now))
         .collect()
 }
@@ -890,5 +899,35 @@ mod tests {
         }))
         .unwrap();
         assert!(build_prepared(raw, &input()).unwrap_err().contains("Aufgabe 1"));
+    }
+
+    #[test]
+    fn prefetch_stays_within_top_open_entries() {
+        let entry = |id: i64, prepared: bool, practiced: bool| Entry {
+            row: Row {
+                id,
+                kind: "form".into(),
+                target: format!("t{id}"),
+                prep: prepared.then(|| "{}".into()),
+                previous: Vec::new(),
+                rounds: 0,
+                practiced_at: practiced.then_some(1),
+                dismissed_at: None,
+            },
+            meta: Meta { label: String::new(), group: "Formen", sub: String::new(), topic: String::new(), form: None },
+            tries: Vec::new(),
+            misses: 3,
+            ok_since: 0,
+            practiced_today: practiced,
+        };
+        // Top PREFETCH open entries already prepared: overview must not walk further down the list.
+        let list = vec![entry(1, true, false), entry(2, true, false), entry(3, false, false), entry(4, false, false)];
+        let ids = |xs: Vec<&Entry>| xs.into_iter().map(|e| e.row.id).collect::<Vec<_>>();
+        assert_eq!(ids(prefetch_candidates(&list, None, |_| false)), Vec::<i64>::new());
+        // Opening round #1 skips #1 and warms #3 (within the top PREFETCH other open entries).
+        assert_eq!(ids(prefetch_candidates(&list, Some(1), |_| false)), vec![3]);
+        // Once #1 is practiced today, #2 and #3 are the top PREFETCH open entries, so only #3 needs prep.
+        let after = vec![entry(1, true, true), entry(2, true, false), entry(3, false, false), entry(4, false, false)];
+        assert_eq!(ids(prefetch_candidates(&after, None, |_| false)), vec![3]);
     }
 }

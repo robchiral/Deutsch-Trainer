@@ -20,6 +20,9 @@ struct BankExerciseView<ExtraActions: View>: View {
     // State per exercise type
     @State private var gaps: [String] = []
     @State private var focusedGapIndex: Int = 0
+    @State private var gapFocusRequest: GapFocusRequest?
+    @State private var gapInsertReq: NativeTextEditor.InsertTextRequest?
+    @State private var gapInsertTarget: Int = 0
     @State private var chosenOption: String?
     @State private var pool: [String] = []
     @State private var built: [String] = []
@@ -35,7 +38,6 @@ struct BankExerciseView<ExtraActions: View>: View {
     @State private var insertReq: NativeTextEditor.InsertTextRequest?
     @State private var startedAt = Date()
     @State private var focusTrigger = 0
-    @FocusState private var gapFocus: Int?
     @FocusState private var fixFieldFocused: Bool
 
     init(
@@ -133,7 +135,9 @@ struct BankExerciseView<ExtraActions: View>: View {
         focusTrigger += 1
 
         if !isLocked && exercise.type == "luecke" {
-            DispatchQueue.main.async { gapFocus = 0 }
+            gapFocusRequest = GapFocusRequest(0)
+        } else {
+            gapFocusRequest = nil
         }
         installKeyboardShortcuts()
     }
@@ -210,26 +214,31 @@ struct BankExerciseView<ExtraActions: View>: View {
                     if let results = gapResults, idx < results.count {
                         gapResultBadge(results[idx])
                     } else {
-                        TextField("", text: Binding(
-                            get: { idx < gaps.count ? gaps[idx] : "" },
-                            set: { val in
-                                if idx < gaps.count { gaps[idx] = val }
-                            }
-                        ))
-                        .textFieldStyle(AppInlineGapFieldStyle())
-                        .frame(width: max(92, CGFloat((idx < gaps.count ? gaps[idx].count : 0) + 3) * 10.5))
-                        .disabled(isLocked)
-                        .focused($gapFocus, equals: idx)
-                        .onChange(of: gapFocus) { _, newVal in
-                            if let newVal { focusedGapIndex = newVal }
-                        }
-                        .onSubmit {
-                            if idx < gaps.count - 1 {
-                                gapFocus = idx + 1
-                            } else {
-                                submitLuecke()
-                            }
-                        }
+                        StyledInlineGapField(
+                            text: Binding(
+                                get: { idx < gaps.count ? gaps[idx] : "" },
+                                set: { val in
+                                    if idx < gaps.count { gaps[idx] = val }
+                                }
+                            ),
+                            width: max(92, CGFloat((idx < gaps.count ? gaps[idx].count : 0) + 3) * 10.5),
+                            isDisabled: isLocked,
+                            focusRequest: gapFocusRequest,
+                            gapIndex: idx,
+                            insertRequest: gapInsertTarget == idx ? gapInsertReq : nil,
+                            onFocusChange: { isFocused in
+                                if isFocused { focusedGapIndex = idx }
+                            },
+                            onSubmit: {
+                                if idx < gaps.count - 1 {
+                                    gapFocusRequest = GapFocusRequest(idx + 1)
+                                } else {
+                                    submitLuecke()
+                                }
+                            },
+                            onTab: idx < gaps.count - 1 ? { gapFocusRequest = GapFocusRequest(idx + 1) } : nil,
+                            onBacktab: idx > 0 ? { gapFocusRequest = GapFocusRequest(idx - 1) } : nil
+                        )
                     }
                 }
             }
@@ -240,8 +249,8 @@ struct BankExerciseView<ExtraActions: View>: View {
             UmlautBar { ch in
                 let i = min(max(0, focusedGapIndex), max(0, gaps.count - 1))
                 if i < gaps.count {
-                    gaps[i] += ch
-                    gapFocus = i
+                    gapInsertTarget = i
+                    gapInsertReq = NativeTextEditor.InsertTextRequest(ch)
                 }
             }
             HStack(spacing: 10) {
@@ -434,7 +443,7 @@ struct BankExerciseView<ExtraActions: View>: View {
                     },
                     onRelease: {
                         fehlerDragAnchor = nil
-                        fixFieldFocused = true
+                        DispatchQueue.main.async { fixFieldFocused = true }
                     }
                 )
             }

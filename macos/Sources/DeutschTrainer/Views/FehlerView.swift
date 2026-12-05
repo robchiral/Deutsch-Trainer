@@ -326,6 +326,7 @@ private struct ErrorPracticeSessionView: View {
                                 .buttonStyle(AppGhostButtonStyle(tint: Theme.muted))
                         }
                     }
+                    .id("\(target.id)-\(ex.id)")
 
                     if grading {
                         LoadingView("Wird geprüft …")

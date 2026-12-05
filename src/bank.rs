@@ -679,6 +679,26 @@ pub fn grade_with_alternatives(ex: &Exercise, response: &Value, extra: &[String]
     g
 }
 
+/// Returns the cue text if a `luecke` gap offers slash-separated choices (`___ (a/b)`),
+/// which should be an `auswahl` exercise instead of a typed fill-in-the-blank.
+pub(crate) fn choice_parenthetical_cue(text: &str) -> Option<String> {
+    let mut s = text;
+    while let Some(i) = s.find(GAP) {
+        s = &s[i + GAP.len()..];
+        let t = s.trim_start();
+        if let Some(rest) = t.strip_prefix('(')
+            && let Some(end) = rest.find(')')
+        {
+            let cue = rest[..end].trim();
+            if cue.contains('/') {
+                return Some(cue.to_string());
+            }
+            s = &rest[end + 1..];
+        }
+    }
+    None
+}
+
 /// Checks whether any answer (`len >= min_chars`) leaks elsewhere in `text`, ignoring
 /// gaps and their immediate parenthetical hints.
 pub(crate) fn answer_elsewhere<'a>(text: &str, answers: impl IntoIterator<Item = &'a String>, min_chars: usize) -> Option<&'a String> {
@@ -752,8 +772,13 @@ mod tests {
             .collect();
         assert!(thin.is_empty(), "Themen mit zu wenigen Übungen: {}", thin.join(", "));
 
-        let (mut sentences, mut copies, mut leaks) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut sentences, mut copies, mut leaks, mut choice_gaps) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         for ex in &bank.exercises {
+            if ex.kind == "luecke"
+                && let Some(cue) = choice_parenthetical_cue(&ex.text)
+            {
+                choice_gaps.push(format!("{}: ({cue}) in „{}“ – sollte auswahl sein", ex.id, ex.text));
+            }
             let g = grade(ex, &json!({}));
             if ex.kind != "komma" {
                 let s = norm(&g.solution);
@@ -795,6 +820,7 @@ mod tests {
         assert!(dups.is_empty(), "{} Übungen wiederholen einander:\n{}", dups.len(), dups.join("\n"));
         assert!(copies.is_empty(), "{} Übungen wiederholen Beispiele/Regeltext:\n{}", copies.len(), copies.join("\n"));
         assert!(leaks.is_empty(), "{} Lücken verraten ihre Lösung:\n{}", leaks.len(), leaks.join("\n"));
+        assert!(choice_gaps.is_empty(), "{} Lücken geben Auswahl per Schrägstrich vor:\n{}", choice_gaps.len(), choice_gaps.join("\n"));
     }
 
     #[test]
