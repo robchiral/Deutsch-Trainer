@@ -31,6 +31,9 @@ pub const CLEAR_AFTER: usize = 2;
 const MAX_PREVIOUS: usize = 12;
 /// Upcoming rounds prepared in the background.
 const PREFETCH: usize = 2;
+/// Compact round size: 3 local-graded exercises (ziel, kontrast, ziel), requiring at least 2 valid.
+const MAX_TASKS: usize = 3;
+const MIN_TASKS: usize = 2;
 
 // ---------- detection ----------
 
@@ -261,7 +264,15 @@ fn misses_for(st: &AppState, conn: &Connection, kind: &str, target: &str, since:
             "drill" => payload
                 .as_deref()
                 .and_then(|p| serde_json::from_str::<Value>(p).ok())
-                .map(|p| format!("{} {}", p["instruction"].as_str().unwrap_or_default(), p["prompt"].as_str().unwrap_or_default()).trim().to_string())
+                .map(|p| {
+                    if let Some(ex) = crate::drill::parse_local_exercise(&p) {
+                        bank::task_text(&ex)
+                    } else {
+                        format!("{} {}", p["instruction"].as_str().unwrap_or_default(), p["prompt"].as_str().unwrap_or_default())
+                            .trim()
+                            .to_string()
+                    }
+                })
                 .unwrap_or_default(),
             _ => String::new(),
         };
@@ -336,7 +347,8 @@ struct Task {
     exercise: Exercise,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
 struct Prepared {
     muster: String,
     erklaerung: String,
@@ -378,11 +390,11 @@ fn gen_input(st: &AppState, conn: &Connection, entry: &Entry, now: i64) -> Resul
     })
 }
 
-/// Validates the AI's round; invalid exercises are dropped, at least three must remain.
+/// Validates the AI's round; invalid exercises are dropped, keeping up to `MAX_TASKS` (at least `MIN_TASKS`).
 fn build_prepared(raw: StubbornPrep, input: &GenInput) -> Result<Prepared, String> {
-    let (muster, erklaerung, eigener_satz) = (raw.muster.trim(), raw.erklaerung.trim(), raw.eigener_satz.trim());
-    if muster.is_empty() || erklaerung.is_empty() || eigener_satz.is_empty() {
-        return Err("'muster', 'erklaerung' oder 'eigener_satz' fehlt".into());
+    let (muster, erklaerung) = (raw.muster.trim(), raw.erklaerung.trim());
+    if muster.is_empty() || erklaerung.is_empty() {
+        return Err("'muster' oder 'erklaerung' fehlt".into());
     }
     let mut aufgaben = Vec::new();
     let mut problems = Vec::new();
@@ -400,7 +412,8 @@ fn build_prepared(raw: StubbornPrep, input: &GenInput) -> Result<Prepared, Strin
             Err(e) => problems.push(format!("Aufgabe {}: {e}", i + 1)),
         }
     }
-    if aufgaben.len() < 3 {
+    aufgaben.truncate(MAX_TASKS);
+    if aufgaben.len() < MIN_TASKS {
         return Err(if problems.is_empty() { "zu wenige Aufgaben".into() } else { problems.join("; ") });
     }
     let kontrast: Vec<Contrast> =
@@ -410,7 +423,7 @@ fn build_prepared(raw: StubbornPrep, input: &GenInput) -> Result<Prepared, Strin
         erklaerung: erklaerung.into(),
         kontrast,
         aufgaben,
-        eigener_satz: eigener_satz.into(),
+        eigener_satz: raw.eigener_satz.trim().into(),
         beispiel: raw.beispiel.trim().into(),
         wrong: input.wrong.clone(),
         right: input.right.clone(),
@@ -421,7 +434,7 @@ async fn generate(st: &Shared, input: &GenInput) -> Result<Prepared> {
     let mut note: Option<String> = None;
     for _ in 0..2 {
         let (system, user) = prompts::stubborn_prepare(&input.evidence, input.grammar, &input.avoid, note.as_deref());
-        let raw: StubbornPrep = ai::ask_timeout(st, &system, &user, 0.6, Duration::from_secs(90)).await?;
+        let raw: StubbornPrep = ai::ask_fast_timeout(st, &system, &user, 0.6, Duration::from_secs(60)).await?;
         match build_prepared(raw, input) {
             Ok(p) => return Ok(p),
             Err(e) => note = Some(e),
@@ -588,21 +601,24 @@ pub async fn overview(State(st): State<Shared>) -> ApiResult {
 
 pub async fn round(State(st): State<Shared>, Path(id): Path<i64>) -> ApiResult {
     let now = util::now();
-    let (item, input, meta_topic, form, prefetch) = {
+    let (item, input, meta_topic, form, next_open, prefetch) = {
         let db = st.db();
         let list = entries(&st, &db, now)?;
         let e = list.iter().find(|e| e.row.id == id).ok_or_else(|| not_found("Hartnäckiger Eintrag"))?;
         let item = item_json(&st, &db, e, now)?;
         let input = gen_input(&st, &db, e, now)?;
         let form = e.meta.form.as_ref().map(|f| json!({ "solution": crate::forms_api::solution_text(f), "hinweis": f.hinweis }));
+        let next_open = list.iter().find(|x| !x.practiced_today && x.row.id != id).map(|x| (x.row.id, x.meta.label.clone()));
         let prefetch = prefetch_inputs(&st, &db, &list, Some(id), now)?;
-        (item, input, (e.row.kind == "card").then(|| e.meta.topic.clone()), form, prefetch)
+        (item, input, (e.row.kind == "card").then(|| e.meta.topic.clone()), form, next_open, prefetch)
     };
     let p = prepared_for(&st, input).await?;
     spawn_prefetch(&st, prefetch.into_iter().take(1).collect());
+    // Cap at `MAX_TASKS` so older cached 4-task preps also serve compact 3-task rounds (ziel, kontrast, ziel).
     let aufgaben: Vec<Value> = p
         .aufgaben
         .iter()
+        .take(MAX_TASKS)
         .enumerate()
         .map(|(i, t)| json!({ "index": i, "fokus": t.fokus, "exercise": ep::public_exercise_json(&t.exercise) }))
         .collect();
@@ -612,7 +628,8 @@ pub async fn round(State(st): State<Shared>, Path(id): Path<i64>) -> ApiResult {
         "erklaerung": p.erklaerung,
         "kontrast": p.kontrast,
         "aufgaben": aufgaben,
-        "eigener_satz": p.eigener_satz,
+        "next_id": next_open.as_ref().map(|(nid, _)| *nid),
+        "next_label": next_open.as_ref().map(|(_, lbl)| lbl.as_str()),
         "card": meta_topic.and_then(|t| ep::target_card_json(&st.cur, &t)),
         "form": form,
     })))
@@ -877,14 +894,13 @@ mod tests {
                 { "fokus": "ziel", "type": "luecke", "text": "Sie bittet ihren Chef ___ ___ (ein) freien Tag.", "answers": [["um"], ["einen"]], "explanation": "bitten um + Akk." },
                 { "fokus": "kontrast", "type": "luecke", "text": "Er fragt ___ ___ (der) Weg.", "answers": [["nach"], ["dem"]], "explanation": "fragen nach + Dat." },
                 { "fokus": "ziel", "type": "fehler", "text": "Darf ich dich nach einen Rat bitten?", "wrong": "nach", "correct": ["um"], "explanation": "bitten um." },
-                { "fokus": "ziel", "type": "luecke", "text": "Ohne Lücke.", "answers": [["um"]], "explanation": "x" }
-            ],
-            "eigener_satz": "Schreib einen Satz, in dem du jemanden um Hilfe bittest.",
-            "beispiel": "Ich bitte dich um Hilfe."
+                { "fokus": "ziel", "type": "luecke", "text": "Ohne Lücke.", "answers": [["um"]], "explanation": "x" },
+                { "fokus": "ziel", "type": "luecke", "text": "Wir bitten dich ___ ___ (ein) Gefallen.", "answers": [["um"], ["einen"]], "explanation": "bitten um + Akk." }
+            ]
         }))
         .unwrap();
         let p = build_prepared(raw, &input()).unwrap();
-        assert_eq!(p.aufgaben.len(), 3);
+        assert_eq!(p.aufgaben.len(), MAX_TASKS);
         assert_eq!(p.aufgaben.iter().map(|t| t.fokus.as_str()).collect::<Vec<_>>(), ["ziel", "kontrast", "ziel"]);
         assert_eq!(p.kontrast.len(), 1);
         assert_eq!(p.aufgaben[0].exercise.id, "st-7-0");
@@ -894,7 +910,7 @@ mod tests {
     #[test]
     fn too_few_valid_exercises_fail() {
         let raw: StubbornPrep = serde_json::from_value(json!({
-            "muster": "x", "erklaerung": "y", "eigener_satz": "z",
+            "muster": "x", "erklaerung": "y",
             "aufgaben": [{ "type": "luecke", "text": "Kein Gap.", "answers": [["a"]], "explanation": "x" }]
         }))
         .unwrap();

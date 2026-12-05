@@ -10,7 +10,7 @@ struct UebenView: View {
     private enum ScreenState {
         case loading(String)
         case error(Error)
-        case bank(id: UUID, card: CardInfo, exercise: BankExercise, initialResponse: [String: Any]?)
+        case bank(id: UUID, card: CardInfo, exercise: BankExercise, followUpID: Int64?, initialResponse: [String: Any]?)
         case aiDrill(id: UUID, card: CardInfo, exercise: AIDrillExercise, ai: Bool)
         case formRound(id: UUID, items: [FormItem], startIndex: Int)
         case waiting(seconds: Int, hold: Bool, onNow: () -> Void, onDue: () -> Void)
@@ -18,13 +18,13 @@ struct UebenView: View {
     }
 
     private enum RatedDrillSource {
-        case bank(card: CardInfo, exercise: BankExercise, hintStage: Int, response: [String: Any], result: BankAnswerResponse)
+        case bank(card: CardInfo, exercise: BankExercise, followUpID: Int64?, hintStage: Int, response: [String: Any], result: BankAnswerResponse)
         case aiDrill(card: CardInfo, exercise: AIDrillExercise, ai: Bool, answer: String, result: DrillAnswerResponse)
     }
 
     private enum UndoStep {
-        case bankAnswer(attemptID: Int64, card: CardInfo, exercise: BankExercise, hintStage: Int)
-        case bankAccept(attemptID: Int64, card: CardInfo, exercise: BankExercise, hintStage: Int, response: [String: Any], previousResult: BankAnswerResponse)
+        case bankAnswer(attemptID: Int64, card: CardInfo, exercise: BankExercise, followUpID: Int64?, hintStage: Int)
+        case bankAccept(attemptID: Int64, card: CardInfo, exercise: BankExercise, followUpID: Int64?, hintStage: Int, response: [String: Any], previousResult: BankAnswerResponse)
         case drillRate(attemptID: Int64, source: RatedDrillSource)
         case aiDrillAnswer(attemptID: Int64, card: CardInfo, exercise: AIDrillExercise, ai: Bool)
         case formAnswer(attemptID: Int64, items: [FormItem], index: Int)
@@ -76,25 +76,30 @@ struct UebenView: View {
                 Button("Nochmal versuchen") { Task { await loadNext() } }
                     .buttonStyle(AppPrimaryButtonStyle())
 
-            case .bank(let id, let card, let ex, let initialResponse):
+            case .bank(let id, let card, let ex, let followUpID, let initialResponse):
                 workLayout(width: width) {
                     VStack(alignment: .leading, spacing: 14) {
                         BankExerciseView(
                             exercise: ex,
-                            metaLine: itemMeta("Grammatik", isNew: card.is_new ?? false, learning: card.learning ?? false, dueDays: card.due_days),
+                            metaLine: itemMeta("Grammatik", isNew: card.is_new ?? false, learning: card.learning ?? false, ai: followUpID != nil, dueDays: card.due_days),
                             isLocked: bankResult != nil || bankGrading,
                             gapResults: bankResult?.gaps,
                             aiAccepted: bankResult?.aiAccepted == true,
                             expectedChoice: bankResult?.expected,
                             gradedVerdict: bankResult?.verdict,
                             initialResponse: initialResponse,
-                            onSubmit: { resp, ms in submitBank(card: card, exercise: ex, response: resp, ms: ms) }
-                        )
+                            onSubmit: { resp, ms in submitBank(card: card, exercise: ex, followUpID: followUpID, response: resp, ms: ms) }
+                        ) {
+                            if let fuID = followUpID {
+                                Button("Andere Aufgabe") { skipFollowUp(fuID) }
+                                    .buttonStyle(AppGhostButtonStyle())
+                            }
+                        }
                         .id(id)
                         if bankGrading {
                             LoadingView("Wird geprüft …")
                         } else if let res = bankResult {
-                            bankFeedbackCard(card: card, exercise: ex, res: res)
+                            bankFeedbackCard(card: card, exercise: ex, followUpID: followUpID, res: res)
                         }
                     }
                 } side: {
@@ -289,7 +294,7 @@ struct UebenView: View {
         }
     }
 
-    private func bankFeedbackCard(card: CardInfo, exercise: BankExercise, res: BankAnswerResponse) -> some View {
+    private func bankFeedbackCard(card: CardInfo, exercise: BankExercise, followUpID: Int64?, res: BankAnswerResponse) -> some View {
         let color: Color = res.verdict == "richtig" ? Theme.ok : (res.verdict == "fast" ? Theme.warn : Theme.bad)
         let label = res.verdict == "richtig" ? "Richtig" : (res.verdict == "fast" ? "Fast richtig" : "Leider falsch")
 
@@ -351,21 +356,25 @@ struct UebenView: View {
                         .foregroundStyle(Theme.muted)
                 }
 
-                if res.can_accept == true {
+                let canRecheck = (res.can_accept == true || res.can_recheck == true) && res.ai == nil
+                let canManualAccept = followUpID == nil && res.can_accept == true
+                if canRecheck || canManualAccept {
                     HStack(spacing: 6) {
-                        if res.ai == nil {
+                        if canRecheck {
                             Button(recheckBusy ? "Wird geprüft …" : "Mit KI prüfen") {
-                                recheckBank(card: card, exercise: exercise, res: res)
+                                recheckBank(card: card, exercise: exercise, followUpID: followUpID, res: res)
                             }
                             .buttonStyle(AppGhostButtonStyle(compact: true))
                             .disabled(recheckBusy || acceptBusy || undoBusy)
                         }
-                        Spacer(minLength: 8)
-                        Button("Meine Antwort war auch richtig") {
-                            acceptBank(card: card, exercise: exercise, res: res)
+                        if canManualAccept {
+                            Spacer(minLength: 8)
+                            Button("Meine Antwort war auch richtig") {
+                                acceptBank(card: card, exercise: exercise, res: res)
+                            }
+                            .buttonStyle(AppGhostButtonStyle(compact: true))
+                            .disabled(recheckBusy || acceptBusy || undoBusy)
                         }
-                        .buttonStyle(AppGhostButtonStyle(compact: true))
-                        .disabled(recheckBusy || acceptBusy || undoBusy)
                     }
                     .padding(.horizontal, -8)
                 } else if res.manuallyAccepted == true {
@@ -779,7 +788,7 @@ struct UebenView: View {
                     screen = .formRound(id: UUID(), items: items, startIndex: 0)
                     return
                 }
-                if data.bank != nil || data.hold == true {
+                if (data.bank != nil && data.follow_up_id == nil) || data.hold == true {
                     cancelDelayedLoading()
                     resetExerciseState()
                     let waitSecs = min(data.due_in ?? 60, formsResp?.next_in ?? Int.max)
@@ -806,7 +815,7 @@ struct UebenView: View {
     private func presentDrillPayload(_ data: DrillNextResponse, generation: Int) {
         bankSinceForms += 1
         if let card = data.card, let bank = data.bank {
-            screen = .bank(id: UUID(), card: card, exercise: bank, initialResponse: nil)
+            screen = .bank(id: UUID(), card: card, exercise: bank, followUpID: data.follow_up_id, initialResponse: nil)
         } else if let card = data.card, let ex = data.exercise {
             aiFocusTrigger += 1
             screen = .aiDrill(id: UUID(), card: card, exercise: ex, ai: data.ai ?? true)
@@ -960,19 +969,27 @@ struct UebenView: View {
         app.showToast(text, action: action)
     }
 
-    private func submitBank(card: CardInfo, exercise: BankExercise, response: [String: Any], ms: Int) {
+    private func submitBank(card: CardInfo, exercise: BankExercise, followUpID: Int64?, response: [String: Any], ms: Int) {
         bankGrading = true
         let usedHint = hintStage
         NSApp.keyWindow?.makeFirstResponder(nil)
         Task {
             do {
-                let res: BankAnswerResponse = try await app.api.postJSONObject(
-                    "/api/bank/answer",
-                    object: ["exercise_id": exercise.id, "response": response, "hint": usedHint > 0, "ms": ms]
-                )
+                let res: BankAnswerResponse
+                if let fuID = followUpID {
+                    res = try await app.api.postJSONObject(
+                        "/api/drill/answer",
+                        object: ["exercise_id": fuID, "response": response, "hint": usedHint > 0, "ms": ms]
+                    )
+                } else {
+                    res = try await app.api.postJSONObject(
+                        "/api/bank/answer",
+                        object: ["exercise_id": exercise.id, "response": response, "hint": usedHint > 0, "ms": ms]
+                    )
+                }
                 bankLastResponse = response
                 bankResult = res
-                pushUndo(.bankAnswer(attemptID: res.attempt_id, card: card, exercise: exercise, hintStage: usedHint))
+                pushUndo(.bankAnswer(attemptID: res.attempt_id, card: card, exercise: exercise, followUpID: followUpID, hintStage: usedHint))
                 wireRatingKeys(attemptID: res.attempt_id, suggested: res.suggested)
             } catch {
                 app.showToast(error.localizedDescription)
@@ -981,7 +998,7 @@ struct UebenView: View {
         }
     }
 
-    private func recheckBank(card: CardInfo, exercise: BankExercise, res: BankAnswerResponse) {
+    private func recheckBank(card: CardInfo, exercise: BankExercise, followUpID: Int64?, res: BankAnswerResponse) {
         recheckBusy = true
         let usedHint = hintStage
         let savedResponse = bankLastResponse
@@ -997,15 +1014,19 @@ struct UebenView: View {
                     updated.note = ""
                     updated.suggested = r.suggested
                     updated.can_accept = false
+                    updated.can_recheck = false
                     updated.aiAccepted = true
-                    pushUndo(.bankAccept(
-                        attemptID: res.attempt_id,
-                        card: card,
-                        exercise: exercise,
-                        hintStage: usedHint,
-                        response: savedResponse,
-                        previousResult: preAccept
-                    ))
+                    if followUpID == nil {
+                        pushUndo(.bankAccept(
+                            attemptID: res.attempt_id,
+                            card: card,
+                            exercise: exercise,
+                            followUpID: nil,
+                            hintStage: usedHint,
+                            response: savedResponse,
+                            previousResult: preAccept
+                        ))
+                    }
                 }
                 bankResult = updated
                 wireRatingKeys(attemptID: updated.attempt_id, suggested: updated.suggested)
@@ -1036,6 +1057,7 @@ struct UebenView: View {
                     attemptID: res.attempt_id,
                     card: card,
                     exercise: exercise,
+                    followUpID: nil,
                     hintStage: usedHint,
                     response: savedResponse,
                     previousResult: snapshot
@@ -1050,8 +1072,15 @@ struct UebenView: View {
     }
 
     private func isTopUndoAccept(_ attemptID: Int64) -> Bool {
-        if case .bankAccept(let aid, _, _, _, _, _) = undoStack.last { return aid == attemptID }
+        if case .bankAccept(let aid, _, _, _, _, _, _) = undoStack.last { return aid == attemptID }
         return false
+    }
+
+    private func skipFollowUp(_ exerciseID: Int64) {
+        Task {
+            let _: OKResponse? = try? await app.api.post("/api/drill/skip", body: ["exercise_id": exerciseID])
+            await loadNext()
+        }
     }
 
     private func submitAIDrill(_ ex: AIDrillExercise) {
@@ -1120,9 +1149,9 @@ struct UebenView: View {
 
     private func currentRatedSource() -> RatedDrillSource? {
         switch screen {
-        case .bank(_, let card, let ex, _):
+        case .bank(_, let card, let ex, let followUpID, _):
             if let res = bankResult {
-                return .bank(card: card, exercise: ex, hintStage: hintStage, response: bankLastResponse, result: res)
+                return .bank(card: card, exercise: ex, followUpID: followUpID, hintStage: hintStage, response: bankLastResponse, result: res)
             }
         case .aiDrill(_, let card, let ex, let isAI):
             if let res = aiResult {
@@ -1169,7 +1198,7 @@ struct UebenView: View {
         Task {
             do {
                 switch step {
-                case .bankAccept(let attemptID, let card, let exercise, let usedHint, let savedResponse, let prev):
+                case .bankAccept(let attemptID, let card, let exercise, let followUpID, let usedHint, let savedResponse, let prev):
                     let r: BankUnacceptResponse = try await app.api.post("/api/bank/unaccept", body: ["attempt_id": attemptID])
                     var restored = prev
                     restored.verdict = r.verdict
@@ -1183,7 +1212,7 @@ struct UebenView: View {
                         hintStage = usedHint
                         bankLastResponse = savedResponse
                         bankResult = restored
-                        screen = .bank(id: UUID(), card: card, exercise: exercise, initialResponse: savedResponse)
+                        screen = .bank(id: UUID(), card: card, exercise: exercise, followUpID: followUpID, initialResponse: savedResponse)
                     }
                     wireRatingKeys(attemptID: restored.attempt_id, suggested: restored.suggested)
                     showToastWithUndo("Übernahme rückgängig gemacht")
@@ -1192,12 +1221,12 @@ struct UebenView: View {
                     let r: DrillUndoResponse = try await app.api.post("/api/drill/undo", body: ["attempt_id": attemptID])
                     resetExerciseState()
                     switch source {
-                    case .bank(let card, let exercise, let usedHint, let savedResponse, var result):
+                    case .bank(let card, let exercise, let followUpID, let usedHint, let savedResponse, var result):
                         result.intervals = r.intervals
                         hintStage = usedHint
                         bankLastResponse = savedResponse
                         bankResult = result
-                        screen = .bank(id: UUID(), card: card, exercise: exercise, initialResponse: savedResponse)
+                        screen = .bank(id: UUID(), card: card, exercise: exercise, followUpID: followUpID, initialResponse: savedResponse)
                         wireRatingKeys(attemptID: attemptID, suggested: result.suggested)
                     case .aiDrill(let card, let exercise, let isAI, let answer, var result):
                         result.intervals = r.intervals
@@ -1208,12 +1237,13 @@ struct UebenView: View {
                     }
                     showToastWithUndo("Bewertung zurückgenommen")
 
-                case .bankAnswer(let attemptID, let card, let exercise, let usedHint):
-                    let _: OKResponse = try await app.api.post("/api/bank/undo", body: ["attempt_id": attemptID])
+                case .bankAnswer(let attemptID, let card, let exercise, let followUpID, let usedHint):
+                    let undoPath = followUpID != nil ? "/api/drill/undo-answer" : "/api/bank/undo"
+                    let _: OKResponse = try await app.api.post(undoPath, body: ["attempt_id": attemptID])
                     bankSinceForms = max(0, bankSinceForms - 1)
                     resetExerciseState()
                     hintStage = usedHint
-                    screen = .bank(id: UUID(), card: card, exercise: exercise, initialResponse: nil)
+                    screen = .bank(id: UUID(), card: card, exercise: exercise, followUpID: followUpID, initialResponse: nil)
                     Task { await refreshListCountsIfNeeded() }
                     showToastWithUndo("Antwort zurückgenommen")
 

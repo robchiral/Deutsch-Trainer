@@ -8,10 +8,11 @@ struct FehlerView: View {
     let sessionCategory: String?
     let extraRound: Bool
     let stubbornID: Int64?
+    var stubbornChain: Bool = false
 
     var body: some View {
         if let sid = stubbornID {
-            StubbornRoundView(id: sid)
+            StubbornRoundView(id: sid, chain: stubbornChain)
         } else if let cat = sessionCategory {
             ErrorPracticeSessionView(category: cat, extraRound: extraRound)
         } else if tab == .verlauf {

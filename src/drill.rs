@@ -11,8 +11,10 @@ use serde_json::{Value, json};
 
 use crate::ai;
 use crate::api::{ApiResult, bad_request, not_found};
+use crate::bank::{self, Exercise as BankExercise, Verdict};
 use crate::curriculum::{Curriculum, Item};
 use crate::db::{self, Card, Settings};
+use crate::error_practice::{self as ep, RawExercise};
 use crate::prompts::{self, DrillFeedback, GeneratedExercise, Miss};
 use crate::{Shared, fsrs, util};
 
@@ -20,8 +22,6 @@ use crate::{Shared, fsrs, util};
 const LEARN_AHEAD_SECS: i64 = 20 * 60;
 /// Task types balanced across translation, rewrite, and communicative situations.
 const TASK_MIX: [&str; 3] = ["translate", "transform", "situation"];
-/// Follow-up tasks after a miss pin down one exact point (a situation leaves too much freedom).
-const FOLLOW_UP_MIX: [&str; 2] = ["translate", "transform"];
 /// How long `next` waits for a follow-up that is still being written before showing a fixed exercise instead.
 const FOLLOW_UP_WAIT: Duration = Duration::from_secs(12);
 /// From this many "Nochmal" a day on, a topic's relearning step really waits: no follow-up straight away, no Enter to skip.
@@ -185,15 +185,23 @@ fn pick(q: &Queue, last: Option<&str>, mode: Option<&str>, now: i64) -> Option<S
     None
 }
 
-/// `miss`: a follow-up task that practises exactly this wrong answer again (see `spawn_follow_up`).
-async fn generate(st: &Shared, item: &Item, miss: Option<&Miss>) -> Result<Value> {
+/// Extracts the structured local-graded exercise from a follow-up payload, if present.
+pub(crate) fn parse_local_exercise(payload: &Value) -> Option<BankExercise> {
+    if payload["local"].as_bool() != Some(true) {
+        return None;
+    }
+    serde_json::from_value::<BankExercise>(payload["exercise"].clone()).ok()
+}
+
+/// Generates a normal review AI drill (used when bank exercises are exhausted or on mature reviews).
+async fn generate(st: &Shared, item: &Item) -> Result<Value> {
     let (avoid, errors) = {
         let db = st.db();
         (db::recent_prompts(&db, &item.id, 4)?, db::recent_errors_for(&db, &item.id, 4)?)
     };
-    let task_type = util::pick(if miss.is_some() { &FOLLOW_UP_MIX[..] } else { &TASK_MIX[..] });
+    let task_type = util::pick(&TASK_MIX[..]);
     let topic = util::pick(&prompts::TOPICS);
-    let (system, user) = prompts::drill_generate(item, task_type, topic, &avoid, &errors, miss);
+    let (system, user) = prompts::drill_generate(item, task_type, topic, &avoid, &errors, None);
     let mut ex: GeneratedExercise = ai::ask(st, &system, &user, 0.9).await?;
     if ex.prompt.trim().is_empty() || ex.reference.trim().is_empty() || ex.instruction.trim().is_empty() {
         bail!("Das Modell hat eine unvollständige Aufgabe geliefert");
@@ -203,10 +211,31 @@ async fn generate(st: &Shared, item: &Item, miss: Option<&Miss>) -> Result<Value
     }
     let mut payload = serde_json::to_value(&ex)?;
     payload["topic"] = json!(topic);
-    if let Some(m) = miss {
-        payload["follow_up"] = serde_json::to_value(m)?;
-    }
     Ok(payload)
+}
+
+/// Generates a fast, 100% German local-graded Üben-style follow-up exercise (`luecke`/`fehler`/
+/// `satzbau`/`umformen`) targeting `miss` in a fresh sentence (graded locally in 0 ms).
+async fn generate_follow_up(st: &Shared, item: &Item, miss: &Miss) -> Result<Value> {
+    let avoid = db::recent_prompts(&st.db(), &item.id, 4)?;
+    let ex_type = ep::pick_type_for_tag(&item.id);
+    let mut note: Option<String> = None;
+    for _ in 0..2 {
+        let (system, user) = prompts::drill_follow_up(item, miss, ex_type, &avoid, note.as_deref());
+        let raw: RawExercise = ai::ask_fast_timeout(st, &system, &user, 0.7, Duration::from_secs(45)).await?;
+        let ex = raw.into_exercise(format!("fu-{}-{}", item.id, util::now()), &item.id);
+        match ep::validate_generated(&ex, Some(ex_type)) {
+            Ok(()) => {
+                return Ok(json!({
+                    "local": true,
+                    "exercise": ex,
+                    "follow_up": miss,
+                }));
+            }
+            Err(e) => note = Some(e),
+        }
+    }
+    bail!("Konnte keine gültige Folgeaufgabe erzeugen ({})", note.unwrap_or_default())
 }
 
 fn follow_up_key(item: &str) -> String {
@@ -217,8 +246,8 @@ fn drill_key(item: &str) -> String {
     format!("drill:{item}")
 }
 
-/// Generates a targeted AI follow-up in the background after a "Nochmal" rating to fill the
-/// topic's next learning/relearning step instead of repeating the same sentence.
+/// Generates a targeted local-graded AI follow-up in the background after a "Nochmal" rating to
+/// fill the topic's next learning/relearning step instead of repeating the same sentence.
 fn spawn_follow_up(st: &Shared, item_id: &str, miss: Miss) {
     let at = util::now();
     let wanted = (|| -> Result<bool> {
@@ -243,7 +272,7 @@ fn spawn_follow_up(st: &Shared, item_id: &str, miss: Miss) {
         let Some(item) = st.cur.get(&item_id) else {
             return;
         };
-        let payload = match generate(&st, item, Some(&miss)).await {
+        let payload = match generate_follow_up(&st, item, &miss).await {
             Ok(p) => p,
             Err(e) => return eprintln!("Folgeaufgabe {item_id}: {e:#}"),
         };
@@ -286,7 +315,7 @@ async fn exercise_for(st: &Shared, item: &Item) -> Result<db::Exercise> {
         move |conn| db::open_exercise(conn, &id_load),
         move |st_bg| async move {
             let item = st_bg.cur.get(&item_id).ok_or_else(|| anyhow::anyhow!("Unbekanntes Grammatikthema {item_id}"))?;
-            let payload = generate(&st_bg, item, None).await?;
+            let payload = generate(&st_bg, item).await?;
             let id = db::insert_exercise(&st_bg.db(), &item_id, &payload, util::now())?;
             Ok(db::Exercise { id, item_id, payload })
         },
@@ -306,7 +335,7 @@ fn spawn_prefetch_targets(st: Shared, targets: Vec<String>) {
                 return;
             }
             if let Some(item) = st.cur.get(&id) {
-                match generate(&st, item, None).await {
+                match generate(&st, item).await {
                     Ok(payload) => {
                         if let Err(e) = db::insert_exercise(&st.db(), &id, &payload, util::now()) {
                             eprintln!("prefetch {id}: {e:#}");
@@ -447,12 +476,21 @@ pub async fn next(State(st): State<Shared>, Query(q): Query<NextQuery>) -> ApiRe
     let early = card.due.is_some_and(|d| d > now) && learning;
     let due_in = card.due.map_or(0, |d| (d - now).max(0));
     let hold = misses >= HOLD_AFTER_MISSES;
-    // Serve the targeted AI follow-up when available.
+    // Serve the targeted AI follow-up when available (local-graded bank shape by default, legacy free-text supported).
     if learning && ai_mode != "off" && ai_ready
         && let Some(ex) = follow_up_for(&st, &item.id, day_start).await?
     {
         db::mark_served(&st.db(), ex.id, util::now())?;
-        let mut out = exercise_json(item, &card, &ex, counts, now, day_end);
+        let mut out = if let Some(bank_ex) = parse_local_exercise(&ex.payload) {
+            json!({
+                "card": card_json(item, &card, now, day_end),
+                "bank": ep::public_exercise_json(&bank_ex),
+                "follow_up_id": ex.id,
+                "counts": counts,
+            })
+        } else {
+            exercise_json(item, &card, &ex, counts, now, day_end)
+        };
         out["ai"] = json!(true);
         out["early"] = json!(early);
         out["due_in"] = json!(due_in);
@@ -490,7 +528,14 @@ fn exercise_json(item: &Item, card: &Card, ex: &db::Exercise, counts: Value, now
 #[derive(Deserialize)]
 pub struct AnswerReq {
     exercise_id: i64,
+    #[serde(default)]
     answer: String,
+    /// Structured response for local-graded follow-ups (`luecke`/`fehler`/`satzbau`/`umformen`).
+    response: Option<Value>,
+    #[serde(default)]
+    hint: bool,
+    #[serde(default)]
+    ms: u64,
 }
 
 pub async fn grade(st: &Shared, ex: &db::Exercise, answer: &str) -> Result<(DrillFeedback, GeneratedExercise)> {
@@ -553,11 +598,68 @@ fn follow_up_miss(item_id: &str, task: &GeneratedExercise, answer: &str, fb: &Dr
 }
 
 pub async fn answer(State(st): State<Shared>, Json(req): Json<AnswerReq>) -> ApiResult {
+    let ex = db::get_exercise(&st.db(), req.exercise_id)?.ok_or_else(|| not_found("Übung"))?;
+    if let Some(bank_ex) = parse_local_exercise(&ex.payload) {
+        let resp = req.response.as_ref().ok_or_else(|| bad_request("Bitte zuerst eine Antwort eingeben"))?;
+        let g = bank::grade(&bank_ex, resp);
+        let correct = g.verdict == Verdict::Richtig;
+        let answer_str = crate::bank_api::response_text(&bank_ex, resp);
+        let sentence = ep::reconstruct_sentence(&bank_ex, resp);
+        let can_recheck = g.verdict != Verdict::Richtig
+            && sentence.is_some()
+            && matches!(bank_ex.kind.as_str(), "luecke" | "fehler" | "umformen");
+        let now = util::now();
+        let feedback = json!({
+            "local": true,
+            "verdict": g.verdict,
+            "note": g.note,
+            "solution": g.solution,
+            "hint": req.hint,
+            "ms": req.ms,
+            "_response": resp,
+            "_sentence": sentence.as_deref().unwrap_or(""),
+        });
+        let (attempt_id, card, settings) = {
+            let db = st.db();
+            let settings = db::get_settings(&db)?;
+            let attempt_id = db::with_tx(&db, || {
+                let aid = db::insert_attempt(&db, "drill", ex.id, Some(&ex.item_id), &answer_str, &feedback, correct, now)?;
+                if g.verdict != Verdict::Richtig {
+                    let tag = if g.spelling_only { "rechtschreibung" } else { ex.item_id.as_str() };
+                    let expl = if g.spelling_only { g.note.as_str() } else { bank_ex.explanation.as_str() };
+                    db::insert_error(&db, aid, tag, &g.wrong, &g.right, expl, now)?;
+                }
+                db::mark_answered(&db, ex.id, now)?;
+                Ok(aid)
+            })?;
+            let card = db::get_card(&db, &ex.item_id)?.ok_or_else(|| not_found("Karte"))?;
+            (attempt_id, card, settings)
+        };
+        let (suggested, pace) = crate::bank_api::suggest(g.verdict, req.hint, &bank_ex.kind, req.ms, card.state, card.reps, card.stability);
+        let item = st.cur.get(&ex.item_id);
+        return Ok(Json(json!({
+            "attempt_id": attempt_id,
+            "verdict": g.verdict,
+            "note": g.note,
+            "solution": g.solution,
+            "expected": g.right,
+            "credited_forms": Vec::<String>::new(),
+            "alternatives": g.alternatives,
+            "gaps": g.gaps,
+            "explanation": bank_ex.explanation,
+            "item": { "id": ex.item_id, "title": item.map(|i| i.title.as_str()) },
+            "suggested": suggested,
+            "pace": pace,
+            "intervals": fsrs::preview(&card.memory(), now, &settings.topic_profile()),
+            "can_accept": false,
+            "can_recheck": can_recheck,
+        })));
+    }
+
     let answer = req.answer.trim();
     if answer.is_empty() {
         return Err(bad_request("Bitte zuerst eine Antwort eingeben"));
     }
-    let ex = db::get_exercise(&st.db(), req.exercise_id)?.ok_or_else(|| not_found("Übung"))?;
     let (fb, task) = grade(&st, &ex, answer).await?;
     let feedback = serde_json::to_value(&fb)?;
     let now = util::now();
@@ -599,9 +701,52 @@ fn feedback_response(
     }))
 }
 
-/// Rechecks an AI drill attempt with the same grading prompt.
+/// Rechecks an AI drill attempt (free-text or on-demand AI check on a local-graded follow-up).
 pub async fn recheck(st: &Shared, attempt: &db::Attempt) -> ApiResult {
     let ex = db::get_exercise(&st.db(), attempt.ref_id)?.ok_or_else(|| not_found("Übung"))?;
+    if let Some(bank_ex) = parse_local_exercise(&ex.payload) {
+        let item = st.cur.get(&ex.item_id).ok_or_else(|| not_found("Grammatikthema"))?;
+        let sentence = attempt.feedback["_sentence"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .map(str::to_string)
+            .or_else(|| ep::reconstruct_sentence(&bank_ex, &attempt.feedback["_response"]))
+            .ok_or_else(|| bad_request("Diese Antwort lässt sich nicht mit KI prüfen"))?;
+        let task = GeneratedExercise {
+            task_type: match bank_ex.kind.as_str() {
+                "luecke" => "gap",
+                "fehler" => "error",
+                _ => "transform",
+            }
+            .into(),
+            instruction: bank::instruction(&bank_ex).to_string(),
+            prompt: ep::exercise_prompt_for_ai(&bank_ex),
+            hint: String::new(),
+            reference: attempt.feedback["solution"].as_str().unwrap_or_default().to_string(),
+        };
+        let fb: DrillFeedback = ai::grade(st, prompts::drill_grade(item, &task, &sentence, st.cur.tag_list()), &sentence, 0.1).await?;
+        let accepted = fb.errors.is_empty() && fb.meaning_ok != Some(false) && fb.target == "correct";
+        let fb_val = serde_json::to_value(&fb)?;
+        {
+            let db = st.db();
+            db::with_tx(&db, || {
+                db::set_attempt_ai_check(&db, attempt.id, &fb_val)?;
+                if accepted {
+                    db.execute(
+                        "UPDATE attempts SET correct = 1,
+                         feedback = json_set(feedback, '$.verdict', 'richtig', '$.ai_accepted', json('true'))
+                         WHERE id = ?1",
+                        [attempt.id],
+                    )?;
+                    db.execute("DELETE FROM errors WHERE attempt_id = ?1", [attempt.id])?;
+                    db::discard_follow_ups(&db, &ex.item_id)?;
+                }
+                Ok(())
+            })?;
+        }
+        return Ok(Json(json!({ "accepted": accepted, "answer": sentence, "ai": fb, "suggested": if accepted { 3 } else { 1 } })));
+    }
+
     let (fb, task) = grade(st, &ex, &attempt.answer).await?;
     let fb_val = serde_json::to_value(&fb)?;
     let db = st.db();
@@ -634,6 +779,15 @@ fn miss_from_attempt(st: &Shared, db: &rusqlite::Connection, attempt: &db::Attem
         }
         "drill" => {
             let ex = db::get_exercise(db, attempt.ref_id).ok()??;
+            if let Some(bank_ex) = parse_local_exercise(&ex.payload) {
+                let solution = attempt.feedback["solution"].as_str().unwrap_or_default().to_string();
+                return Some(Miss {
+                    task: bank::task_text(&bank_ex),
+                    answer: attempt.answer.clone(),
+                    solution,
+                    explanation: bank_ex.explanation,
+                });
+            }
             let task: GeneratedExercise = serde_json::from_value(ex.payload).unwrap_or_default();
             let fb: DrillFeedback = serde_json::from_value(attempt.feedback.clone()).unwrap_or_default();
             Some(follow_up_miss(item_id, &task, &attempt.answer, &fb))
@@ -896,5 +1050,24 @@ mod tests {
         }, "", now);
         assert_eq!(picks, vec!["c"]);
         assert_eq!(checked.borrow().as_slice(), &["b", "c"]);
+
+        // Local-graded follow-up payload roundtrips cleanly through `parse_local_exercise`, `recent_prompts`, and `bank::grade`.
+        let local_ex = BankExercise {
+            id: "fu-kasus-1".into(),
+            item: "kasus-artikel".into(),
+            kind: "luecke".into(),
+            text: "Ich rufe ___ (er) morgen früh an.".into(),
+            answers: vec![vec!["ihn".into()]],
+            explanation: "anrufen + Akkusativ: ihn.".into(),
+            ..Default::default()
+        };
+        let payload = json!({ "local": true, "exercise": local_ex, "follow_up": { "answer": "ihm" } });
+        let ex_id = db::insert_exercise(&conn, "kasus-artikel", &payload, now).unwrap();
+        let loaded = db::open_follow_up(&conn, "kasus-artikel", now - 60).unwrap().unwrap();
+        assert_eq!(loaded.id, ex_id);
+        let parsed = parse_local_exercise(&loaded.payload).unwrap();
+        assert_eq!(bank::grade(&parsed, &json!({ "gaps": ["ihn"] })).verdict, Verdict::Richtig);
+        assert_eq!(bank::grade(&parsed, &json!({ "gaps": ["ihm"] })).verdict, Verdict::Falsch);
+        assert_eq!(db::recent_prompts(&conn, "kasus-artikel", 4).unwrap(), vec!["Ich rufe ___ (er) morgen früh an."]);
     }
 }

@@ -329,28 +329,33 @@ fn selected() -> Vec<Case> {
     cases().into_iter().filter(|c| c.name.contains(only.as_str())).collect()
 }
 
-/// Post-miss follow-up tasks in Üben targeting the exact point that went wrong.
+/// Post-miss local-graded follow-up tasks in Üben targeting the exact point that went wrong.
 async fn follow_up_samples(llm: &llm::Llm, cur: &curriculum::Curriculum, spec: &str) -> Vec<String> {
     let mut lines = Vec::new();
-    for (item, task_type, topic, task, answer, solution, explanation) in [
-        ("plusquamperfekt", "translate", "Freizeit und Hobbys", "Lücke: Als wir ankamen, ___ der Film schon angefangen.", "war",
+    for (item, ex_type, task, answer, solution, explanation) in [
+        ("plusquamperfekt", "luecke", "Lücke: Als wir ankamen, ___ der Film schon angefangen.", "war",
          "Als wir ankamen, hatte der Film schon angefangen.", "anfangen bildet das Perfekt mit haben: hatte … angefangen."),
-        ("passiv-modalverb", "transform", "Wohnen und Nachbarschaft", "Formen Sie ins Passiv um. Hier darf man nicht rauchen.",
+        ("passiv-modalverb", "umformen", "Formen Sie ins Passiv um. Hier darf man nicht rauchen.",
          "Hier darf nicht geraucht worden.", "Hier darf nicht geraucht werden.", "Modalverb + Partizip II + werden (Infinitiv Passiv)."),
-        ("demonstrativ", "translate", "Mode und Aussehen", "Auswahl (das gleiche / dasselbe): Wir haben ___ Kleid gekauft – wir sehen aus wie Zwillinge!",
+        ("demonstrativ", "luecke", "Auswahl (das gleiche / dasselbe): Wir haben ___ Kleid gekauft – wir sehen aus wie Zwillinge!",
          "dasselbe", "Wir haben das gleiche Kleid gekauft – wir sehen aus wie Zwillinge!", "der/die/das gleiche = ein identisches Exemplar (zwei Kleider)."),
-        ("indefinitpronomen", "translate", "Sport und Fitness", "Lücke: So etwas kann ___ (man) jederzeit passieren.",
+        ("indefinitpronomen", "fehler", "Lücke: So etwas kann ___ (man) jederzeit passieren.",
          "mir", "So etwas kann einem (man) jederzeit passieren.", "man im Dativ: einem."),
-        ("futur1", "translate", "Stadt und Land", "Auswahl (wird / wurde / würde): Wo ist Peter? – Er ___ wohl noch schlafen.",
+        ("futur1", "luecke", "Auswahl (wird / wurde / würde): Wo ist Peter? – Er ___ wohl noch schlafen.",
          "wurde", "Wo ist Peter? – Er wird wohl noch schlafen.", "Vermutung über die Gegenwart: wird wohl + Infinitiv."),
     ] {
         let miss = prompts::Miss { task: task.into(), answer: answer.into(), solution: solution.into(), explanation: explanation.into() };
-        let (system, user) = prompts::drill_generate(cur.get(item).unwrap(), task_type, topic, &[], &[], Some(&miss));
-        match ask::<GeneratedExercise>(llm, spec, &system, &user, 0.9).await {
-            Ok((ex, secs)) => lines.push(format!(
-                "  [Folgeaufgabe {item}, {secs:.1}s] {}\n    PROMPT: {}\n    REFERENCE: {}",
-                ex.instruction, ex.prompt, ex.reference
-            )),
+        let (system, user) = prompts::drill_follow_up(cur.get(item).unwrap(), &miss, ex_type, &[], None);
+        match ask::<serde_json::Value>(llm, spec, &system, &user, 0.7).await {
+            Ok((a, secs)) => {
+                let check = match serde_json::from_value::<bank::Exercise>(a.clone()) {
+                    Ok(ex) => bank::validate_shape(&ex).err().unwrap_or_else(|| "ok".into()),
+                    Err(e) => format!("unlesbar: {e}"),
+                };
+                let body = ["text", "source", "task", "prefix"].iter().filter_map(|k| a[*k].as_str()).collect::<Vec<_>>().join(" | ");
+                let sol = ["answers", "correct", "solutions", "wrong"].iter().filter(|k| !a[**k].is_null()).map(|k| format!("{k}={}", a[*k])).collect::<Vec<_>>().join(" ");
+                lines.push(format!("  [Folgeaufgabe {item} ({ex_type}), {secs:.1}s] {body}  →  {sol}  ({check})"));
+            }
             Err(e) => lines.push(format!("  [Folgeaufgabe {item}] ERROR {e:#}")),
         }
         tokio::time::sleep(pacing(spec)).await;
@@ -400,7 +405,9 @@ First try of the day wrong on 6 of 6 learning days.\nLearner's wrong answers (wr
                     let sol = ["answers", "correct", "solutions", "wrong"].iter().filter(|k| !a[**k].is_null()).map(|k| format!("{k}={}", a[*k])).collect::<Vec<_>>().join(" ");
                     lines.push(format!("    - [{} {}] {body}  →  {sol}  ({check})", a["fokus"].as_str().unwrap_or("?"), a["type"].as_str().unwrap_or("?")));
                 }
-                lines.push(format!("    Eigener Satz: {}  (Beispiel: {})", p.eigener_satz, p.beispiel));
+                if !p.eigener_satz.is_empty() {
+                    lines.push(format!("    Eigener Satz: {}  (Beispiel: {})", p.eigener_satz, p.beispiel));
+                }
             }
             Err(e) => lines.push(format!("  [Hartnäckig {name}] ERROR {e:#}")),
         }

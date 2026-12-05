@@ -71,7 +71,7 @@ struct StubbornOverviewView: View {
             } trailing: {
                 if let d = data, d.ai_ready, let first = d.items.first(where: { !$0.practiced_today }) {
                     Button("Alle üben (\(d.open))") {
-                        app.navigate(to: .fehler(tab: .hartnaeckig, stubbornID: first.id))
+                        app.navigate(to: .fehler(tab: .hartnaeckig, stubbornID: first.id, stubbornChain: true))
                     }
                     .buttonStyle(AppPrimaryButtonStyle())
                 }
@@ -192,35 +192,26 @@ struct StubbornOverviewView: View {
 struct StubbornRoundView: View {
     @EnvironmentObject var app: AppModel
     let id: Int64
+    var chain: Bool = false
 
     @State private var round: StubbornRoundResponse?
     @State private var loading = true
     @State private var error: Error?
-    /// 0 = Muster, 1…n = Aufgaben, n+1 = eigener Satz, n+2 = geschafft.
-    @State private var step = 0
+    /// 0..<taskCount = active local exercise, taskCount = done screen.
+    @State private var taskIndex = 0
     @State private var result: StubbornAnswerResponse?
     @State private var grading = false
     @State private var recheckBusy = false
     @State private var correct = 0
     @State private var skipped = 0
-    @State private var sentenceText = ""
-    @State private var sentenceResult: StubbornSentenceResponse?
-    @State private var sentenceBusy = false
-    @State private var focusTrigger = 0
-    @State private var insertReq: NativeTextEditor.InsertTextRequest?
     @State private var finished: StubbornFinishResponse?
     @State private var finishing = false
 
     private var taskCount: Int { round?.aufgaben.count ?? 0 }
-    private var sentenceStep: Int { taskCount + 1 }
-    private var doneStep: Int { taskCount + 2 }
 
     private var subtitle: String {
-        guard round != nil else { return "" }
-        if step == 0 { return "Muster" }
-        if step <= taskCount { return "Aufgabe \(step) von \(taskCount)" }
-        if step == sentenceStep { return "Eigener Satz" }
-        return ""
+        guard round != nil, taskIndex < taskCount else { return "" }
+        return "Aufgabe \(taskIndex + 1) von \(taskCount)"
     }
 
     var body: some View {
@@ -241,34 +232,31 @@ struct StubbornRoundView: View {
                 if width >= 920 {
                     HStack(alignment: .top, spacing: 18) {
                         main.frame(maxWidth: .infinity)
-                        sideCard(r).frame(width: min(360, max(290, width * 0.34)))
+                        sideCard(r).frame(width: min(380, max(300, width * 0.35)))
                     }
                 } else {
                     VStack(alignment: .leading, spacing: 16) {
-                        main
                         sideCard(r)
+                        main
                     }
                 }
             }
         }
         .task(id: id) {
-            step = 0
+            taskIndex = 0
             correct = 0
             skipped = 0
             result = nil
-            sentenceText = ""
-            sentenceResult = nil
             finished = nil
+            finishing = false
             await load()
         }
     }
 
     @ViewBuilder
     private func stepContent(_ r: StubbornRoundResponse) -> some View {
-        if step == 0 {
-            musterCard(r)
-        } else if step <= taskCount {
-            let task = r.aufgaben[step - 1]
+        if taskIndex < taskCount {
+            let task = r.aufgaben[taskIndex]
             BankExerciseView(
                 exercise: task.exercise,
                 metaLine: task.fokus == "kontrast" ? "Gegenstück" : r.item.group,
@@ -279,65 +267,30 @@ struct StubbornRoundView: View {
                 gradedVerdict: result?.verdict,
                 onSubmit: { resp, _ in submit(task, resp) }
             ) {
-                Button("Überspringen") { skip() }
+                Button("Überspringen") { skip(r) }
                     .buttonStyle(AppGhostButtonStyle(tint: Theme.muted))
+                    .disabled(finishing)
             }
-            .id(task.exercise.id)
+            .id("\(id)-\(task.index)-\(task.exercise.id)")
             if grading {
                 LoadingView("Wird geprüft …")
             } else if let res = result {
-                feedbackCard(res)
+                feedbackCard(r, res)
             }
-        } else if step == sentenceStep {
-            sentenceCard(r)
-            if let s = sentenceResult { sentenceFeedbackCard(s) }
         } else {
             doneCard(r)
         }
     }
 
-    // MARK: Steps
-
-    private func musterCard(_ r: StubbornRoundResponse) -> some View {
-        PanelCard {
-            VStack(alignment: .leading, spacing: 12) {
-                Text("Erster Versuch falsch an \(r.item.misses) von \(r.item.cold_days) Tagen")
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(Theme.muted)
-                Text(r.muster).font(.system(size: 18, weight: .semibold)).foregroundStyle(Theme.text)
-                if !r.item.typical.isEmpty {
-                    VStack(alignment: .leading, spacing: 6) {
-                        SectionLabel("Deine Antworten")
-                        ForEach(Array(r.item.typical.prefix(3).enumerated()), id: \.offset) { _, m in
-                            StubbornMissRow(miss: m)
-                        }
-                    }
-                }
-                Text(r.erklaerung)
-                    .font(.system(size: 15))
-                    .foregroundStyle(Theme.text)
-                    .lineSpacing(3)
-                    .fixedSize(horizontal: false, vertical: true)
-                if !r.kontrast.isEmpty {
-                    VStack(alignment: .leading, spacing: 6) {
-                        SectionLabel("Nicht verwechseln")
-                        contrastList(r.kontrast)
-                    }
-                }
-                Button("Los ↵") { advance() }
-                    .buttonStyle(AppPrimaryButtonStyle())
-                    .padding(.top, 4)
-            }
-        }
-    }
+    // MARK: Cards
 
     private func contrastList(_ items: [StubbornContrast]) -> some View {
         ForEach(Array(items.enumerated()), id: \.offset) { _, c in
             VStack(alignment: .leading, spacing: 2) {
-                Text(c.wendung).font(.system(size: 14.5, weight: .semibold)).foregroundStyle(Theme.text)
+                Text(c.wendung).font(.system(size: 14, weight: .semibold)).foregroundStyle(Theme.text)
                 if !c.beispiel.isEmpty {
                     HStack(spacing: 6) {
-                        Text(c.beispiel).italic().font(.system(size: 14)).foregroundStyle(Theme.text)
+                        Text(c.beispiel).italic().font(.system(size: 13.5)).foregroundStyle(Theme.muted)
                         SpeakButton(text: c.beispiel)
                     }
                 }
@@ -345,10 +298,12 @@ struct StubbornRoundView: View {
         }
     }
 
-    private func feedbackCard(_ res: StubbornAnswerResponse) -> some View {
+    private func feedbackCard(_ r: StubbornRoundResponse, _ res: StubbornAnswerResponse) -> some View {
         let (color, label): (Color, String) = res.passed
             ? (Theme.ok, res.verdict == "fast" ? "Fast richtig" : "Richtig")
             : (res.verdict == "fast" ? Theme.warn : Theme.bad, "Noch nicht ganz")
+        let isLast = taskIndex + 1 >= taskCount
+        let hasChainNext = isLast && chain && r.next_id != nil
         return PanelCard {
             VStack(alignment: .leading, spacing: 10) {
                 Text(label).font(.system(size: 16.5, weight: .bold)).foregroundStyle(color)
@@ -394,120 +349,31 @@ struct StubbornRoundView: View {
                         recheckAnswer(res)
                     }
                     .buttonStyle(AppGhostButtonStyle(compact: true))
-                    .disabled(recheckBusy)
+                    .disabled(recheckBusy || finishing)
                     .padding(.leading, -8)
                 }
-                Button("Weiter ↵") { advance() }
-                    .buttonStyle(AppPrimaryButtonStyle())
-                    .padding(.top, 4)
-            }
-        }
-    }
-
-    private func sentenceCard(_ r: StubbornRoundResponse) -> some View {
-        let locked = sentenceResult != nil || sentenceBusy
-        let empty = sentenceText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        return PanelCard {
-            VStack(alignment: .leading, spacing: 12) {
-                Text("Eigener Satz").font(.system(size: 12.5, weight: .semibold)).foregroundStyle(Theme.muted)
-
-                PromptBox {
-                    Text(r.eigener_satz)
-                        .font(.system(size: 16.5))
-                        .foregroundStyle(Theme.text)
-                        .lineSpacing(3)
-                        .textSelection(.enabled)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-
-                StyledTextEditor(
-                    text: $sentenceText,
-                    placeholder: "Deine Antwort auf Deutsch …",
-                    minHeight: 78,
-                    isDisabled: locked,
-                    submitOnEnter: false,
-                    submitOnCmdEnter: true,
-                    focusTrigger: focusTrigger,
-                    insertRequest: insertReq,
-                    onSubmit: { submitSentence() }
-                )
-
-                if !locked {
-                    UmlautBar { ch in insertReq = NativeTextEditor.InsertTextRequest(ch) }
-                }
-
-                if sentenceResult == nil {
-                    HStack(spacing: 10) {
-                        Button {
-                            submitSentence()
-                        } label: {
-                            if sentenceBusy {
-                                HStack(spacing: 6) {
-                                    ProgressView().controlSize(.mini)
-                                    Text("Wird geprüft …")
-                                }
-                            } else {
-                                Text("Prüfen ⌘↵")
-                            }
+                HStack(spacing: 10) {
+                    if hasChainNext {
+                        Button(finishing ? "Wird gespeichert …" : "Weiter: \(r.next_label ?? "nächster Eintrag") ↵") {
+                            finishRound(goNext: true)
                         }
                         .buttonStyle(AppPrimaryButtonStyle())
-                        .disabled(empty || sentenceBusy)
-                        MicButton(targetID: "stubborn-\(id)", text: $sentenceText, disabled: locked)
-                        Button("Überspringen") {
-                            app.dictation.cancel()
-                            skipped += 1
-                            finishRound()
+                        .disabled(finishing)
+                        Button("Beenden") { finishRound(goNext: false) }
+                            .buttonStyle(AppGhostButtonStyle())
+                            .disabled(finishing)
+                    } else if isLast {
+                        Button(finishing ? "Wird gespeichert …" : "Abschließen ↵") {
+                            finishRound(goNext: false)
                         }
-                        .buttonStyle(AppGhostButtonStyle(tint: Theme.muted))
-                        .disabled(sentenceBusy || finishing)
-                    }
-                    .padding(.top, 2)
-                }
-            }
-        }
-    }
-
-    private func sentenceFeedbackCard(_ s: StubbornSentenceResponse) -> some View {
-        PanelCard {
-            VStack(alignment: .leading, spacing: 10) {
-                Text(s.passed ? "Richtig" : "Noch nicht ganz")
-                    .font(.system(size: 16.5, weight: .bold))
-                    .foregroundStyle(s.passed ? Theme.ok : Theme.bad)
-                CorrectionSectionView(
-                    answer: s.answer,
-                    corrected: s.ai.corrected ?? s.answer,
-                    errors: s.ai.errors ?? [],
-                    meaningOK: s.ai.meaning_ok,
-                    meaningNote: s.ai.meaning_note
-                )
-                if let c = s.ai.comment, !c.isEmpty {
-                    Text(c).fixedSize(horizontal: false, vertical: true)
-                }
-                if !s.passed, let b = s.beispiel, !b.isEmpty {
-                    SectionLabel("Beispiel")
-                    HStack(spacing: 6) {
-                        Text(b).font(.system(size: 16)).textSelection(.enabled)
-                        SpeakButton(text: b)
+                        .buttonStyle(AppPrimaryButtonStyle())
+                        .disabled(finishing)
+                    } else {
+                        Button("Weiter ↵") { advance(r) }
+                            .buttonStyle(AppPrimaryButtonStyle())
                     }
                 }
-                HStack(spacing: 6) {
-                    Button(recheckBusy ? "Wird geprüft …" : "Neu prüfen") { recheckSentence(s) }
-                        .buttonStyle(AppGhostButtonStyle(compact: true))
-                        .disabled(recheckBusy)
-                    if !s.passed {
-                        Button("Überarbeiten") {
-                            sentenceResult = nil
-                            focusTrigger += 1
-                            wireKeys()
-                        }
-                        .buttonStyle(AppGhostButtonStyle(compact: true))
-                    }
-                }
-                .padding(.leading, -8)
-                Button(finishing ? "Wird gespeichert …" : "Runde abschließen ↵") { finishRound() }
-                    .buttonStyle(AppPrimaryButtonStyle())
-                    .disabled(finishing)
-                    .padding(.top, 4)
+                .padding(.top, 4)
             }
         }
     }
@@ -522,7 +388,7 @@ struct StubbornRoundView: View {
             HStack(spacing: 10) {
                 if let next = finished?.next_id {
                     Button("Weiter: \(finished?.next_label ?? "nächster Eintrag") ↵") {
-                        app.navigate(to: .fehler(tab: .hartnaeckig, stubbornID: next))
+                        app.navigate(to: .fehler(tab: .hartnaeckig, stubbornID: next, stubbornChain: chain))
                     }
                     .buttonStyle(AppPrimaryButtonStyle())
                     Button("Zur Übersicht") { app.navigate(to: .fehler(tab: .hartnaeckig)) }
@@ -539,19 +405,44 @@ struct StubbornRoundView: View {
     private func sideCard(_ r: StubbornRoundResponse) -> some View {
         PanelCard {
             VStack(alignment: .leading, spacing: 10) {
-                Text(r.item.label).font(Theme.Typography.panelTitle).foregroundStyle(Theme.text)
-                Text("\(r.item.group) · \(r.item.sub)").font(.system(size: 13.5)).foregroundStyle(Theme.muted)
-                StubbornDayDots(days: r.item.days)
-                if step > 0 {
-                    SimpleDisclosure("Muster und Erklärung") {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text(r.muster).font(.system(size: 14, weight: .semibold)).foregroundStyle(Theme.text)
-                            Text(r.erklaerung).font(.system(size: 14)).foregroundStyle(Theme.text).lineSpacing(2)
-                                .fixedSize(horizontal: false, vertical: true)
-                            contrastList(r.kontrast)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(r.item.label).font(Theme.Typography.panelTitle).foregroundStyle(Theme.text)
+                    Text("\(r.item.group) · \(r.item.sub) · \(r.item.misses) von \(r.item.cold_days) Tagen falsch")
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(Theme.muted)
+                    StubbornDayDots(days: r.item.days)
+                        .padding(.top, 2)
+                }
+
+                Divider().overlay(Theme.border)
+
+                Text(r.muster)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(Theme.text)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                if !r.item.typical.isEmpty {
+                    VStack(alignment: .leading, spacing: 4) {
+                        SectionLabel("Deine Antworten")
+                        ForEach(Array(r.item.typical.prefix(3).enumerated()), id: \.offset) { _, m in
+                            StubbornMissRow(miss: m)
                         }
                     }
                 }
+
+                Text(r.erklaerung)
+                    .font(.system(size: 14))
+                    .foregroundStyle(Theme.text)
+                    .lineSpacing(2.5)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                if !r.kontrast.isEmpty {
+                    VStack(alignment: .leading, spacing: 6) {
+                        SectionLabel("Nicht verwechseln")
+                        contrastList(r.kontrast)
+                    }
+                }
+
                 if let card = r.card {
                     SimpleDisclosure("Regel und Beispiele") {
                         VStack(alignment: .leading, spacing: 6) {
@@ -596,28 +487,37 @@ struct StubbornRoundView: View {
         }
     }
 
-    private func skip() {
-        guard result == nil, !grading else { return }
+    private func skip(_ r: StubbornRoundResponse) {
+        guard result == nil, !grading, !finishing else { return }
         skipped += 1
-        advance()
+        advance(r)
     }
 
-    private func advance() {
-        guard round != nil, step < doneStep else { return }
+    private func advance(_ r: StubbornRoundResponse) {
+        if taskIndex + 1 >= taskCount {
+            finishRound(goNext: chain && r.next_id != nil)
+            return
+        }
         result = nil
         recheckBusy = false
-        step += 1
-        if step == sentenceStep { focusTrigger += 1 }
+        taskIndex += 1
         wireKeys()
     }
 
-    /// Enter continues on the Muster card, after feedback and on the done card (never while typing).
+    /// Enter continues after feedback and on the done card (never while typing).
     private func wireKeys() {
+        guard let r = round else {
+            app.keyHandler = nil
+            return
+        }
         let onEnter: (() -> Void)? = {
-            if step == 0 { return { advance() } }
-            if step <= taskCount { return result != nil ? { advance() } : nil }
-            if step == sentenceStep { return sentenceResult != nil ? { finishRound() } : nil }
-            if let next = finished?.next_id { return { app.navigate(to: .fehler(tab: .hartnaeckig, stubbornID: next)) } }
+            if taskIndex < taskCount {
+                guard result != nil else { return nil }
+                return { advance(r) }
+            }
+            if let next = finished?.next_id {
+                return { app.navigate(to: .fehler(tab: .hartnaeckig, stubbornID: next, stubbornChain: chain)) }
+            }
             return nil
         }()
         guard let onEnter else {
@@ -668,48 +568,22 @@ struct StubbornRoundView: View {
         }
     }
 
-    private func submitSentence() {
-        let text = sentenceText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, !sentenceBusy, sentenceResult == nil else { return }
-        app.dictation.cancel()
-        NSApp.keyWindow?.makeFirstResponder(nil)
-        sentenceBusy = true
-        Task {
-            do {
-                let res: StubbornSentenceResponse = try await app.api.post("/api/stubborn/\(id)/sentence", body: ["text": text])
-                sentenceResult = res
-                wireKeys()
-            } catch {
-                app.showToast(error.localizedDescription)
-            }
-            sentenceBusy = false
-        }
-    }
-
-    private func recheckSentence(_ s: StubbornSentenceResponse) {
-        recheckBusy = true
-        Task {
-            do {
-                let updated: StubbornSentenceResponse = try await app.api.post("/api/recheck", body: ["attempt_id": s.attempt_id])
-                sentenceResult = updated
-                wireKeys()
-            } catch {
-                app.showToast(error.localizedDescription)
-            }
-            recheckBusy = false
-        }
-    }
-
-    private func finishRound() {
+    private func finishRound(goNext: Bool) {
         guard !finishing else { return }
         finishing = true
+        app.keyHandler = nil
         Task {
             do {
                 let res: StubbornFinishResponse = try await app.api.post("/api/stubborn/\(id)/finish")
                 finished = res
                 app.cachedStubborn = nil
-                step = doneStep
-                wireKeys()
+                if goNext, let nextID = res.next_id {
+                    app.showToast("Erledigt (\(correct)/\(taskCount))")
+                    app.navigate(to: .fehler(tab: .hartnaeckig, stubbornID: nextID, stubbornChain: true))
+                } else {
+                    taskIndex = taskCount
+                    wireKeys()
+                }
             } catch {
                 app.showToast(error.localizedDescription)
             }
