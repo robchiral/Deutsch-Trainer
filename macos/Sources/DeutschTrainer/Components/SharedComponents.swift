@@ -380,7 +380,18 @@ private final class FocusNotificationHub {
         weak var observer: FieldFocusObserver.Coordinator?
     }
 
+    private final class WindowWatch {
+        weak var window: NSWindow?
+        var kvo: NSKeyValueObservation?
+        init(window: NSWindow, kvo: NSKeyValueObservation) {
+            self.window = window
+            self.kvo = kvo
+        }
+        deinit { kvo?.invalidate() }
+    }
+
     private var entries: [WeakEntry] = []
+    private var windows: [ObjectIdentifier: WindowWatch] = [:]
     private var installed = false
     private var evalScheduled = false
 
@@ -388,10 +399,29 @@ private final class FocusNotificationHub {
         installIfNeeded()
         entries.removeAll { $0.observer == nil || $0.observer === observer }
         entries.append(WeakEntry(observer: observer))
+        if let win = observer.hostView?.window {
+            observeWindow(win)
+        }
+        scheduleEvaluate()
+    }
+
+    func observeWindow(_ window: NSWindow?) {
+        guard let window else { return }
+        let key = ObjectIdentifier(window)
+        if windows[key]?.window == nil {
+            let kvo = window.observe(\.firstResponder, options: [.new]) { [weak self] _, _ in
+                Task { @MainActor [weak self] in
+                    self?.scheduleEvaluate()
+                }
+            }
+            windows[key] = WindowWatch(window: window, kvo: kvo)
+        }
+        scheduleEvaluate()
     }
 
     func unregister(_ observer: FieldFocusObserver.Coordinator) {
         entries.removeAll { $0.observer == nil || $0.observer === observer }
+        pruneWindows()
     }
 
     private func installIfNeeded() {
@@ -401,6 +431,7 @@ private final class FocusNotificationHub {
         for name in [
             NSText.didBeginEditingNotification,
             NSText.didEndEditingNotification,
+            NSTextView.didChangeSelectionNotification,
             NSWindow.didResignKeyNotification,
             NSWindow.didBecomeKeyNotification
         ] {
@@ -409,6 +440,13 @@ private final class FocusNotificationHub {
                     self?.scheduleEvaluate()
                 }
             }
+        }
+    }
+
+    private func pruneWindows() {
+        let activeIDs = Set(entries.compactMap { $0.observer?.hostView?.window }.map(ObjectIdentifier.init))
+        windows = windows.filter { key, watch in
+            watch.window != nil && activeIDs.contains(key)
         }
     }
 
@@ -427,6 +465,7 @@ private final class FocusNotificationHub {
                 }
             }
             self.entries = live
+            self.pruneWindows()
         }
     }
 }
@@ -434,9 +473,22 @@ private final class FocusNotificationHub {
 private struct FieldFocusObserver: NSViewRepresentable {
     let onChange: (Bool) -> Void
 
+    private final class ProbeView: NSView {
+        weak var coordinator: Coordinator?
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            Task { @MainActor [weak self] in
+                guard let self, let coord = self.coordinator else { return }
+                FocusNotificationHub.shared.observeWindow(self.window)
+                coord.evaluate()
+            }
+        }
+    }
+
     func makeCoordinator() -> Coordinator { Coordinator(onChange: onChange) }
     func makeNSView(context: Context) -> NSView {
-        let v = NSView()
+        let v = ProbeView()
+        v.coordinator = context.coordinator
         context.coordinator.attach(to: v)
         return v
     }
@@ -529,36 +581,402 @@ struct AppTextFieldStyle: TextFieldStyle {
     }
 }
 
-struct AppInlineGapFieldStyle: TextFieldStyle {
-    func _body(configuration: TextField<Self._Label>) -> some View {
-        BodyView(configuration: configuration)
+struct GapFocusRequest: Equatable {
+    let id: UUID
+    let index: Int
+    init(_ index: Int) {
+        self.id = UUID()
+        self.index = index
+    }
+}
+
+/// AppKit-backed single-line fill-in-the-blank field for `FlowLayout` exercises (`luecke` and form clozes).
+/// Manages `window.makeFirstResponder` directly (including deferred focus on `viewDidMoveToWindow` and
+/// insertion-point timer restart) so the blinking caret and focus border reliably appear on every card.
+private struct NativeInlineGapField: NSViewRepresentable {
+    @Binding var text: String
+    var width: CGFloat
+    var isDisabled: Bool
+    var focusRequest: GapFocusRequest?
+    var gapIndex: Int
+    var insertRequest: NativeTextEditor.InsertTextRequest?
+    var advanceOnSpace: Bool
+    var onFocusChange: (Bool) -> Void
+    var onSubmit: () -> Void
+    var onTab: (() -> Void)?
+    var onBacktab: (() -> Void)?
+    var onBackspaceWhenEmpty: (() -> Void)?
+    var onSpaceAdvance: (() -> Void)?
+
+    static let fieldHeight: CGFloat = 30
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeNSView(context: Context) -> GapFieldContainerView {
+        let container = GapFieldContainerView()
+        container.textField.delegate = context.coordinator
+        container.onFocusChange = { [weak coord = context.coordinator] focused in
+            coord?.parent.onFocusChange(focused)
+        }
+        container.textField.stringValue = text
+        return container
     }
 
-    private struct BodyView: View {
-        let configuration: TextField<AppInlineGapFieldStyle._Label>
-        @State private var focused = false
+    func updateNSView(_ container: GapFieldContainerView, context: Context) {
+        let coord = context.coordinator
+        coord.parent = self
+        let tf = container.textField
 
-        var body: some View {
-            configuration
-                .textFieldStyle(.plain)
-                .autocorrectionDisabled(true)
-                .font(.system(size: 16.5))
-                .foregroundStyle(Theme.text)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
-                .background(
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .fill(focused ? Theme.panel : Theme.field)
-                        FieldFocusObserver { focused = $0 }
-                            .allowsHitTesting(false)
+        tf.isEditable = !isDisabled
+        tf.isSelectable = true
+        tf.isEnabled = !isDisabled
+        tf.alphaValue = isDisabled ? 0.68 : 1.0
+        container.invalidateCursorRectsIfNeeded(editable: !isDisabled)
+
+        if isDisabled {
+            container.cancelPendingFocus()
+            if let win = container.window, tf.currentEditor() != nil, win.firstResponder === tf.currentEditor() {
+                DispatchQueue.main.async {
+                    if let cur = tf.currentEditor(), win.firstResponder === cur {
+                        win.makeFirstResponder(nil)
                     }
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .stroke(focused ? Theme.accent : Theme.borderStrong, lineWidth: focused ? Theme.Control.focusLineWidth : 1)
-                )
+                }
+            }
         }
+
+        if tf.stringValue != text {
+            tf.stringValue = text
+            if !isDisabled, let editor = tf.currentEditor() as? NSTextView {
+                let len = (text as NSString).length
+                editor.selectedRange = NSRange(location: len, length: 0)
+                editor.updateInsertionPointStateAndRestartTimer(true)
+            }
+        }
+
+        if let req = focusRequest {
+            if req.index == gapIndex {
+                if req.id != coord.lastFocusID, !isDisabled {
+                    coord.lastFocusID = req.id
+                    container.requestFocus()
+                }
+            } else {
+                container.cancelPendingFocus()
+            }
+        } else {
+            container.cancelPendingFocus()
+        }
+
+        if let req = insertRequest, req.id != coord.lastInsertID, !isDisabled {
+            coord.lastInsertID = req.id
+            container.insertTextAtCaret(req.text) { updated in
+                if coord.parent.text != updated {
+                    coord.parent.text = updated
+                }
+            }
+        }
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: GapFieldContainerView, context: Context) -> CGSize? {
+        CGSize(width: width, height: Self.fieldHeight)
+    }
+
+    final class Coordinator: NSObject, NSTextFieldDelegate {
+        var parent: NativeInlineGapField
+        var lastFocusID: UUID?
+        var lastInsertID: UUID?
+
+        init(_ parent: NativeInlineGapField) { self.parent = parent }
+
+        func controlTextDidChange(_ obj: Notification) {
+            guard let tf = obj.object as? NSTextField else { return }
+            let val = tf.stringValue
+            if parent.advanceOnSpace && val.hasSuffix(" ") {
+                let trimmed = val.trimmingCharacters(in: .whitespaces)
+                if !trimmed.isEmpty {
+                    tf.stringValue = trimmed
+                    parent.text = trimmed
+                    parent.onSpaceAdvance?()
+                    return
+                }
+            }
+            if parent.text != val {
+                parent.text = val
+            }
+        }
+
+        func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+            switch commandSelector {
+            case #selector(NSResponder.insertNewline(_:)):
+                guard !textView.hasMarkedText() else { return false }
+                parent.onSubmit()
+                return true
+            case #selector(NSResponder.insertTab(_:)):
+                if let onTab = parent.onTab {
+                    onTab()
+                    return true
+                }
+                return false
+            case #selector(NSResponder.insertBacktab(_:)):
+                if let onBacktab = parent.onBacktab {
+                    onBacktab()
+                    return true
+                }
+                return false
+            case #selector(NSResponder.deleteBackward(_:)):
+                if textView.string.isEmpty, let onEmpty = parent.onBackspaceWhenEmpty {
+                    onEmpty()
+                    return true
+                }
+                return false
+            default:
+                return false
+            }
+        }
+    }
+
+    final class GapTextField: NSTextField {
+        var onBecomeFirstResponder: (() -> Void)?
+
+        override func becomeFirstResponder() -> Bool {
+            let ok = super.becomeFirstResponder()
+            if ok {
+                if let editor = currentEditor() as? NSTextView {
+                    editor.isAutomaticQuoteSubstitutionEnabled = false
+                    editor.isAutomaticDashSubstitutionEnabled = false
+                    editor.isAutomaticSpellingCorrectionEnabled = false
+                    editor.isContinuousSpellCheckingEnabled = false
+                    editor.isAutomaticTextReplacementEnabled = false
+                    editor.updateInsertionPointStateAndRestartTimer(true)
+                }
+                onBecomeFirstResponder?()
+            }
+            return ok
+        }
+    }
+
+    final class GapFieldContainerView: NSView {
+        let textField = GapTextField()
+        var onFocusChange: ((Bool) -> Void)?
+
+        private var pendingFocus = false
+        private var lastFocused = false
+        private var lastEditable = true
+        private var firstResponderObs: NSKeyValueObservation?
+        private var windowTokens: [NSObjectProtocol] = []
+
+        override var isFlipped: Bool { true }
+
+        override init(frame frameRect: NSRect) {
+            super.init(frame: frameRect)
+            textField.isBordered = false
+            textField.isBezeled = false
+            textField.drawsBackground = false
+            textField.focusRingType = .none
+            textField.usesSingleLineMode = true
+            textField.lineBreakMode = .byClipping
+            textField.cell?.isScrollable = true
+            textField.cell?.wraps = false
+            textField.alignment = .left
+            textField.font = NSFont.systemFont(ofSize: 16.5)
+            textField.textColor = Theme.nsText
+            textField.onBecomeFirstResponder = { [weak self] in
+                DispatchQueue.main.async { self?.syncFocus() }
+            }
+            addSubview(textField)
+        }
+
+        required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+        deinit {
+            firstResponderObs?.invalidate()
+            for t in windowTokens { NotificationCenter.default.removeObserver(t) }
+        }
+
+        override func layout() {
+            super.layout()
+            let padX: CGFloat = 8
+            let fieldH = max(20, ceil(textField.fittingSize.height))
+            let y = floor((bounds.height - fieldH) / 2)
+            textField.frame = NSRect(x: padX, y: y, width: max(10, bounds.width - padX * 2), height: fieldH)
+            if let editor = textField.currentEditor() as? NSTextView, window?.firstResponder === editor {
+                editor.updateInsertionPointStateAndRestartTimer(true)
+            }
+        }
+
+        override func resetCursorRects() {
+            if textField.isEditable {
+                addCursorRect(bounds, cursor: .iBeam)
+            }
+        }
+
+        func invalidateCursorRectsIfNeeded(editable: Bool) {
+            guard editable != lastEditable else { return }
+            lastEditable = editable
+            window?.invalidateCursorRects(for: self)
+        }
+
+        override func mouseDown(with event: NSEvent) {
+            guard textField.isEditable, let window else {
+                super.mouseDown(with: event)
+                return
+            }
+            let pt = convert(event.locationInWindow, from: nil)
+            window.makeFirstResponder(textField)
+            if let editor = textField.currentEditor() as? NSTextView {
+                let pos = pt.x < textField.frame.minX ? 0 : (textField.stringValue as NSString).length
+                editor.selectedRange = NSRange(location: pos, length: 0)
+                editor.updateInsertionPointStateAndRestartTimer(true)
+            }
+            syncFocus()
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            firstResponderObs?.invalidate()
+            firstResponderObs = nil
+            for t in windowTokens { NotificationCenter.default.removeObserver(t) }
+            windowTokens.removeAll()
+
+            if let win = window {
+                firstResponderObs = win.observe(\.firstResponder, options: [.new]) { [weak self] _, _ in
+                    DispatchQueue.main.async { self?.syncFocus() }
+                }
+                let nc = NotificationCenter.default
+                windowTokens.append(nc.addObserver(forName: NSWindow.didBecomeKeyNotification, object: win, queue: .main) { [weak self] _ in
+                    guard let self else { return }
+                    if self.pendingFocus {
+                        self.attemptFocus(retriesLeft: 2)
+                    } else {
+                        self.syncFocus()
+                    }
+                })
+                windowTokens.append(nc.addObserver(forName: NSWindow.didResignKeyNotification, object: win, queue: .main) { [weak self] _ in
+                    self?.syncFocus()
+                })
+                if pendingFocus {
+                    DispatchQueue.main.async { [weak self] in self?.attemptFocus(retriesLeft: 3) }
+                }
+            }
+            DispatchQueue.main.async { [weak self] in self?.syncFocus() }
+        }
+
+        func requestFocus() {
+            pendingFocus = true
+            DispatchQueue.main.async { [weak self] in
+                self?.attemptFocus(retriesLeft: 3)
+            }
+        }
+
+        func cancelPendingFocus() {
+            pendingFocus = false
+        }
+
+        private func attemptFocus(retriesLeft: Int) {
+            guard pendingFocus, textField.isEditable else {
+                pendingFocus = false
+                return
+            }
+            guard let win = window else { return }
+            if win.isKeyWindow {
+                if textField.currentEditor() == nil || win.firstResponder !== textField.currentEditor() {
+                    win.makeFirstResponder(textField)
+                }
+                if let editor = textField.currentEditor() as? NSTextView, win.firstResponder === editor {
+                    let len = (textField.stringValue as NSString).length
+                    editor.selectedRange = NSRange(location: len, length: 0)
+                    editor.updateInsertionPointStateAndRestartTimer(true)
+                    pendingFocus = false
+                    syncFocus()
+                    return
+                }
+            }
+            if retriesLeft > 0 {
+                let delay: TimeInterval = retriesLeft == 3 ? 0.015 : 0.04
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                    self?.attemptFocus(retriesLeft: retriesLeft - 1)
+                }
+            }
+        }
+
+        func insertTextAtCaret(_ insertion: String, onUpdated: (String) -> Void) {
+            guard textField.isEditable else { return }
+            if let win = window {
+                if textField.currentEditor() == nil || win.firstResponder !== textField.currentEditor() {
+                    win.makeFirstResponder(textField)
+                }
+                if let editor = textField.currentEditor() as? NSTextView {
+                    editor.insertText(insertion, replacementRange: editor.selectedRange())
+                    editor.updateInsertionPointStateAndRestartTimer(true)
+                    onUpdated(textField.stringValue)
+                    syncFocus()
+                    return
+                }
+            }
+            textField.stringValue += insertion
+            onUpdated(textField.stringValue)
+            requestFocus()
+        }
+
+        func syncFocus() {
+            let nowFocused = (window?.isKeyWindow == true)
+                && textField.isEditable
+                && (textField.currentEditor() != nil)
+                && (window?.firstResponder === textField.currentEditor())
+            if nowFocused, let editor = textField.currentEditor() as? NSTextView {
+                editor.updateInsertionPointStateAndRestartTimer(true)
+            }
+            guard nowFocused != lastFocused else { return }
+            lastFocused = nowFocused
+            onFocusChange?(nowFocused)
+        }
+    }
+}
+
+struct StyledInlineGapField: View {
+    @Binding var text: String
+    var width: CGFloat
+    var isDisabled: Bool = false
+    var focusRequest: GapFocusRequest? = nil
+    var gapIndex: Int = 0
+    var insertRequest: NativeTextEditor.InsertTextRequest? = nil
+    var advanceOnSpace: Bool = false
+    var onFocusChange: ((Bool) -> Void)? = nil
+    var onSubmit: () -> Void
+    var onTab: (() -> Void)? = nil
+    var onBacktab: (() -> Void)? = nil
+    var onBackspaceWhenEmpty: (() -> Void)? = nil
+    var onSpaceAdvance: (() -> Void)? = nil
+
+    @State private var focused = false
+
+    var body: some View {
+        NativeInlineGapField(
+            text: $text,
+            width: width,
+            isDisabled: isDisabled,
+            focusRequest: focusRequest,
+            gapIndex: gapIndex,
+            insertRequest: insertRequest,
+            advanceOnSpace: advanceOnSpace,
+            onFocusChange: { isFocused in
+                focused = isFocused
+                onFocusChange?(isFocused)
+            },
+            onSubmit: onSubmit,
+            onTab: onTab,
+            onBacktab: onBacktab,
+            onBackspaceWhenEmpty: onBackspaceWhenEmpty,
+            onSpaceAdvance: onSpaceAdvance
+        )
+        .frame(width: width, height: NativeInlineGapField.fieldHeight)
+        .background(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(focused && !isDisabled ? Theme.panel : Theme.field)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .stroke(focused && !isDisabled ? Theme.accent : Theme.borderStrong, lineWidth: focused && !isDisabled ? Theme.Control.focusLineWidth : 1)
+        )
     }
 }
 

@@ -18,6 +18,9 @@ struct FormRoundView: View {
     @State private var plural = ""
     @State private var gaps: [String] = [""]
     @State private var focusedField = 0
+    @State private var gapFocusRequest: GapFocusRequest?
+    @State private var gapInsertReq: NativeTextEditor.InsertTextRequest?
+    @State private var gapInsertTarget = 0
     @State private var startedAt = Date()
 
     @State private var submitting = false
@@ -56,6 +59,7 @@ struct FormRoundView: View {
                                 .foregroundStyle(Theme.muted)
 
                             formInputs(f)
+                                .id("\(index)-\(f.id)")
 
                             if result == nil {
                                 UmlautBar { ch in insertUmlaut(ch, for: f) }
@@ -141,34 +145,35 @@ struct FormRoundView: View {
                         Text(String(word)).font(.system(size: 17.5)).foregroundStyle(Theme.text)
                     }
                     if idx < parts.count - 1 {
-                        TextField("", text: Binding(
-                            get: { idx < gaps.count ? gaps[idx] : "" },
-                            set: { newVal in
-                                guard idx < gaps.count else { return }
-                                // Two-gap fixed prepositions: Space jumps from prep gap to case gap.
-                                if f.set != "wortschatz" && gaps.count == 2 && idx == 0 && newVal.hasSuffix(" ") {
-                                    let trimmed = newVal.trimmingCharacters(in: .whitespaces)
-                                    if !trimmed.isEmpty {
-                                        gaps[0] = trimmed
-                                        fieldFocus = 1
-                                        return
-                                    }
+                        let isPrepPair = f.set != "wortschatz" && gaps.count == 2
+                        StyledInlineGapField(
+                            text: Binding(
+                                get: { idx < gaps.count ? gaps[idx] : "" },
+                                set: { newVal in
+                                    if idx < gaps.count { gaps[idx] = newVal }
                                 }
-                                gaps[idx] = newVal
-                            }
-                        ))
-                        .textFieldStyle(AppInlineGapFieldStyle())
-                        .frame(width: max(96, CGFloat((idx < gaps.count ? gaps[idx].count : 0) + 3) * 10.5))
-                        .disabled(locked)
-                        .focused($fieldFocus, equals: idx)
-                        .onChange(of: fieldFocus) { _, v in if let v { focusedField = v } }
-                        .onSubmit {
-                            if idx < gaps.count - 1 {
-                                fieldFocus = idx + 1
-                            } else {
-                                submit(f)
-                            }
-                        }
+                            ),
+                            width: max(96, CGFloat((idx < gaps.count ? gaps[idx].count : 0) + 3) * 10.5),
+                            isDisabled: locked,
+                            focusRequest: gapFocusRequest,
+                            gapIndex: idx,
+                            insertRequest: gapInsertTarget == idx ? gapInsertReq : nil,
+                            advanceOnSpace: isPrepPair && idx == 0,
+                            onFocusChange: { isFocused in
+                                if isFocused { focusedField = idx }
+                            },
+                            onSubmit: {
+                                if idx < gaps.count - 1 {
+                                    gapFocusRequest = GapFocusRequest(idx + 1)
+                                } else {
+                                    submit(f)
+                                }
+                            },
+                            onTab: idx < gaps.count - 1 ? { gapFocusRequest = GapFocusRequest(idx + 1) } : nil,
+                            onBacktab: idx > 0 ? { gapFocusRequest = GapFocusRequest(idx - 1) } : nil,
+                            onBackspaceWhenEmpty: (isPrepPair && idx == 1) ? { gapFocusRequest = GapFocusRequest(0) } : nil,
+                            onSpaceAdvance: (isPrepPair && idx == 0) ? { gapFocusRequest = GapFocusRequest(1) } : nil
+                        )
                     }
                 }
             }
@@ -287,8 +292,20 @@ struct FormRoundView: View {
         ratingBusy = false
         typoMessage = nil
 
-        if f.kind != "nomen" {
-            DispatchQueue.main.async { fieldFocus = 0 }
+        if f.kind == "verb" {
+            gapFocusRequest = nil
+            Task { @MainActor in
+                await Task.yield()
+                fieldFocus = 0
+                try? await Task.sleep(nanoseconds: 40_000_000)
+                if result == nil && !submitting && !AppModel.isEditingText() {
+                    fieldFocus = 0
+                }
+            }
+        } else if f.kind == "nomen" {
+            gapFocusRequest = nil
+        } else {
+            gapFocusRequest = GapFocusRequest(0)
         }
         installKeyboard(for: f)
     }
@@ -297,13 +314,6 @@ struct FormRoundView: View {
         app.keyHandler = { event in
             let mods = event.modifierFlags.intersection([.command, .control, .option])
             guard mods.isEmpty else { return false }
-
-            // Backspace on empty 2nd gap of fixed prep jumps back to 1st gap.
-            if result == nil && f.kind != "verb" && f.kind != "nomen" && f.set != "wortschatz"
-                && gaps.count == 2 && focusedField == 1 && gaps[1].isEmpty && event.keyCode == 51 {
-                fieldFocus = 0
-                return true
-            }
 
             // Before answer: 1–3 picks article for nomen even when plural field is focused.
             if result == nil && f.kind == "nomen",
@@ -346,8 +356,8 @@ struct FormRoundView: View {
         } else {
             let i = min(max(0, focusedField), max(0, gaps.count - 1))
             if i < gaps.count {
-                gaps[i] += ch
-                fieldFocus = i
+                gapInsertTarget = i
+                gapInsertReq = NativeTextEditor.InsertTextRequest(ch)
             }
         }
     }
