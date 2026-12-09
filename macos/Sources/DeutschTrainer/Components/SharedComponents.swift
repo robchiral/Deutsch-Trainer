@@ -615,6 +615,7 @@ private struct NativeInlineGapField: NSViewRepresentable {
     func makeNSView(context: Context) -> GapFieldContainerView {
         let container = GapFieldContainerView()
         container.textField.delegate = context.coordinator
+        context.coordinator.container = container
         container.onFocusChange = { [weak coord = context.coordinator] focused in
             coord?.parent.onFocusChange(focused)
         }
@@ -634,6 +635,7 @@ private struct NativeInlineGapField: NSViewRepresentable {
         container.invalidateCursorRectsIfNeeded(editable: !isDisabled)
 
         if isDisabled {
+            coord.resetGeneration &+= 1
             container.cancelPendingFocus()
             if let win = container.window, tf.currentEditor() != nil, win.firstResponder === tf.currentEditor() {
                 DispatchQueue.main.async {
@@ -645,11 +647,16 @@ private struct NativeInlineGapField: NSViewRepresentable {
         }
 
         if tf.stringValue != text {
-            tf.stringValue = text
-            if !isDisabled, let editor = tf.currentEditor() as? NSTextView {
-                let len = (text as NSString).length
-                editor.selectedRange = NSRange(location: len, length: 0)
-                editor.updateInsertionPointStateAndRestartTimer(true)
+            let hasMarked = (tf.currentEditor() as? NSTextView)?.hasMarkedText() == true
+            if !hasMarked || text.isEmpty {
+                tf.stringValue = text
+                container.lastCaretLocation = nil
+                coord.resetGeneration &+= 1
+                if !isDisabled, let editor = tf.currentEditor() as? NSTextView {
+                    let len = (text as NSString).length
+                    editor.selectedRange = NSRange(location: len, length: 0)
+                    editor.updateInsertionPointStateAndRestartTimer(true)
+                }
             }
         }
 
@@ -657,6 +664,7 @@ private struct NativeInlineGapField: NSViewRepresentable {
             if req.index == gapIndex {
                 if req.id != coord.lastFocusID, !isDisabled {
                     coord.lastFocusID = req.id
+                    coord.resetGeneration &+= 1
                     container.requestFocus()
                 }
             } else {
@@ -668,9 +676,14 @@ private struct NativeInlineGapField: NSViewRepresentable {
 
         if let req = insertRequest, req.id != coord.lastInsertID, !isDisabled {
             coord.lastInsertID = req.id
-            container.insertTextAtCaret(req.text) { updated in
-                if coord.parent.text != updated {
-                    coord.parent.text = updated
+            let textToInsert = req.text
+            let gen = coord.resetGeneration
+            DispatchQueue.main.async {
+                guard coord.resetGeneration == gen, container.window != nil, !coord.parent.isDisabled else { return }
+                container.insertTextAtCaret(textToInsert) { updated in
+                    if coord.parent.text != updated {
+                        coord.parent.text = updated
+                    }
                 }
             }
         }
@@ -682,10 +695,22 @@ private struct NativeInlineGapField: NSViewRepresentable {
 
     final class Coordinator: NSObject, NSTextFieldDelegate {
         var parent: NativeInlineGapField
+        weak var container: GapFieldContainerView?
         var lastFocusID: UUID?
         var lastInsertID: UUID?
+        var resetGeneration: Int = 0
 
-        init(_ parent: NativeInlineGapField) { self.parent = parent }
+        init(_ parent: NativeInlineGapField) {
+            self.parent = parent
+            self.lastInsertID = parent.insertRequest?.id
+        }
+
+        func controlTextDidEndEditing(_ obj: Notification) {
+            if let editor = obj.userInfo?["NSFieldEditor"] as? NSTextView {
+                let sel = editor.selectedRange()
+                container?.lastCaretLocation = sel.location + sel.length
+            }
+        }
 
         func controlTextDidChange(_ obj: Notification) {
             guard let tf = obj.object as? NSTextField else { return }
@@ -757,6 +782,7 @@ private struct NativeInlineGapField: NSViewRepresentable {
     final class GapFieldContainerView: NSView {
         let textField = GapTextField()
         var onFocusChange: ((Bool) -> Void)?
+        var lastCaretLocation: Int?
 
         private var pendingFocus = false
         private var lastFocused = false
@@ -900,19 +926,28 @@ private struct NativeInlineGapField: NSViewRepresentable {
 
         func insertTextAtCaret(_ insertion: String, onUpdated: (String) -> Void) {
             guard textField.isEditable else { return }
+            pendingFocus = false
             if let win = window {
-                if textField.currentEditor() == nil || win.firstResponder !== textField.currentEditor() {
+                let wasFocused = textField.currentEditor() != nil && win.firstResponder === textField.currentEditor()
+                if !wasFocused {
                     win.makeFirstResponder(textField)
                 }
                 if let editor = textField.currentEditor() as? NSTextView {
+                    if !wasFocused {
+                        let len = (textField.stringValue as NSString).length
+                        let pos = min(lastCaretLocation ?? len, len)
+                        editor.selectedRange = NSRange(location: pos, length: 0)
+                    }
                     editor.insertText(insertion, replacementRange: editor.selectedRange())
                     editor.updateInsertionPointStateAndRestartTimer(true)
+                    lastCaretLocation = editor.selectedRange().location
                     onUpdated(textField.stringValue)
                     syncFocus()
                     return
                 }
             }
             textField.stringValue += insertion
+            lastCaretLocation = (textField.stringValue as NSString).length
             onUpdated(textField.stringValue)
             requestFocus()
         }
@@ -1855,6 +1890,26 @@ struct MicButton: View {
 struct UmlautBar: View {
     let onInsert: (String) -> Void
 
+    @MainActor
+    static func insertIntoFocusedTextView(_ insertion: String) -> Bool {
+        guard let tv = (NSApp.keyWindow ?? NSApp.mainWindow)?.firstResponder as? NSTextView,
+              tv.isEditable else { return false }
+        tv.insertText(insertion, replacementRange: tv.selectedRange())
+        tv.updateInsertionPointStateAndRestartTimer(true)
+        return true
+    }
+
+    @MainActor
+    static func collapseFocusedSelectionToEnd() {
+        DispatchQueue.main.async {
+            guard let tv = (NSApp.keyWindow ?? NSApp.mainWindow)?.firstResponder as? NSTextView,
+                  tv.isEditable else { return }
+            let len = (tv.string as NSString).length
+            tv.setSelectedRange(NSRange(location: len, length: 0))
+            tv.updateInsertionPointStateAndRestartTimer(true)
+        }
+    }
+
     var body: some View {
         HStack(spacing: 4) {
             ForEach(AppConstants.umlauts, id: \.self) { ch in
@@ -1962,42 +2017,61 @@ struct NativeTextEditor: NSViewRepresentable {
     }
 
     func updateNSView(_ scroll: NSScrollView, context: Context) {
-        context.coordinator.parent = self
+        let coord = context.coordinator
+        coord.parent = self
         guard let tv = scroll.documentView as? SubmitTextView else { return }
-        if tv.string != text {
+        if tv.string != text && (!tv.hasMarkedText() || text.isEmpty) {
+            let oldLen = (tv.string as NSString).length
             let selected = tv.selectedRange()
+            let wasAtEnd = selected.location == oldLen && selected.length == 0
             tv.string = text
             let len = (text as NSString).length
-            let safeLoc = min(selected.location, len)
+            let safeLoc = wasAtEnd ? len : min(selected.location, len)
             tv.setSelectedRange(NSRange(location: safeLoc, length: 0))
             tv.needsDisplay = true
+            coord.resetGeneration &+= 1
         }
         tv.isEditable = !isDisabled
         tv.isSelectable = true
         tv.alphaValue = isDisabled ? 0.68 : 1.0
-        if isDisabled, tv.window?.firstResponder === tv {
-            DispatchQueue.main.async {
-                tv.window?.makeFirstResponder(nil)
+        if isDisabled {
+            coord.resetGeneration &+= 1
+            if tv.window?.firstResponder === tv {
+                DispatchQueue.main.async {
+                    tv.window?.makeFirstResponder(nil)
+                }
             }
         }
-        if tv.font?.pointSize != fontSize || context.coordinator.lastMonospaced != monospaced {
+        if tv.font?.pointSize != fontSize || coord.lastMonospaced != monospaced {
             tv.font = resolvedFont
-            context.coordinator.lastMonospaced = monospaced
+            coord.lastMonospaced = monospaced
         }
         tv.placeholderString = placeholder
 
-        if context.coordinator.lastFocusTrigger != focusTrigger && !isDisabled {
-            context.coordinator.lastFocusTrigger = focusTrigger
+        if coord.lastFocusTrigger != focusTrigger && !isDisabled {
+            coord.lastFocusTrigger = focusTrigger
+            coord.resetGeneration &+= 1
             DispatchQueue.main.async {
+                guard tv.window != nil, tv.isEditable, !coord.parent.isDisabled else { return }
                 tv.window?.makeFirstResponder(tv)
                 let len = (tv.string as NSString).length
                 tv.setSelectedRange(NSRange(location: len, length: 0))
             }
         }
-        if let req = insertRequest, req.id != context.coordinator.lastInsertID, !isDisabled {
-            context.coordinator.lastInsertID = req.id
-            tv.window?.makeFirstResponder(tv)
-            tv.insertText(req.text, replacementRange: tv.selectedRange())
+        if let req = insertRequest, req.id != coord.lastInsertID, !isDisabled {
+            coord.lastInsertID = req.id
+            let textToInsert = req.text
+            let gen = coord.resetGeneration
+            DispatchQueue.main.async {
+                guard coord.resetGeneration == gen,
+                      tv.window != nil, tv.isEditable, !coord.parent.isDisabled else { return }
+                tv.window?.makeFirstResponder(tv)
+                tv.insertText(textToInsert, replacementRange: tv.selectedRange())
+                tv.updateInsertionPointStateAndRestartTimer(true)
+                if coord.parent.text != tv.string {
+                    coord.parent.text = tv.string
+                }
+            }
         }
     }
 
@@ -2038,6 +2112,7 @@ struct NativeTextEditor: NSViewRepresentable {
         weak var textView: SubmitTextView?
         var lastFocusTrigger: Int = -1
         var lastInsertID: UUID?
+        var resetGeneration: Int = 0
         var lastMonospaced: Bool = false
         var lastMeasuredWidth: CGFloat = -1
         var lastMeasuredFont: CGFloat = -1
@@ -2046,7 +2121,10 @@ struct NativeTextEditor: NSViewRepresentable {
         var lastMeasuredText: String = ""
         var lastMeasuredHeight: CGFloat = 0
 
-        init(_ parent: NativeTextEditor) { self.parent = parent }
+        init(_ parent: NativeTextEditor) {
+            self.parent = parent
+            self.lastInsertID = parent.insertRequest?.id
+        }
 
         func textDidChange(_ notification: Notification) {
             guard let tv = notification.object as? NSTextView else { return }
