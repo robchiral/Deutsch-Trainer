@@ -39,6 +39,7 @@ struct BankExerciseView<ExtraActions: View>: View {
     @State private var startedAt = Date()
     @State private var focusTrigger = 0
     @FocusState private var fixFieldFocused: Bool
+    @State private var collapseFixSelection = false
 
     init(
         exercise: BankExercise,
@@ -132,6 +133,9 @@ struct BankExerciseView<ExtraActions: View>: View {
             commas = []
         }
         rewriteText = initialResponse?["text"] as? String ?? ""
+        gapInsertReq = nil
+        insertReq = nil
+        collapseFixSelection = false
         focusTrigger += 1
 
         if !isLocked && exercise.type == "luecke" {
@@ -460,11 +464,25 @@ struct BankExerciseView<ExtraActions: View>: View {
                         .frame(maxWidth: 340)
                         .disabled(isLocked)
                         .focused($fixFieldFocused)
+                        .onChange(of: fixFieldFocused) { _, focused in
+                            if focused && collapseFixSelection {
+                                collapseFixSelection = false
+                                UmlautBar.collapseFocusedSelectionToEnd()
+                            }
+                        }
                         .onSubmit { submitFehler() }
                     if !isLocked {
                         UmlautBar { ch in
+                            if fixFieldFocused && UmlautBar.insertIntoFocusedTextView(ch) {
+                                return
+                            }
                             fehlerFix += ch
-                            fixFieldFocused = true
+                            if fixFieldFocused {
+                                UmlautBar.collapseFocusedSelectionToEnd()
+                            } else {
+                                collapseFixSelection = true
+                                fixFieldFocused = true
+                            }
                         }
                     }
                 }

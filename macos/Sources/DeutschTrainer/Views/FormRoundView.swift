@@ -30,6 +30,7 @@ struct FormRoundView: View {
     @State private var typoMessage: String?
 
     @FocusState private var fieldFocus: Int?
+    @State private var collapseFieldSelection = false
 
     init(
         items: [FormItem],
@@ -84,6 +85,12 @@ struct FormRoundView: View {
         .onChange(of: items.map(\.id)) { _, _ in
             index = 0
             prepareCurrent()
+        }
+        .onChange(of: fieldFocus) { _, v in
+            if v != nil && collapseFieldSelection {
+                collapseFieldSelection = false
+                UmlautBar.collapseFocusedSelectionToEnd()
+            }
         }
     }
 
@@ -285,6 +292,8 @@ struct FormRoundView: View {
         let nGaps = max(1, (f.satz ?? "___").components(separatedBy: "___").count - 1)
         gaps = Array(repeating: "", count: nGaps)
         focusedField = 0
+        gapInsertReq = nil
+        collapseFieldSelection = false
         startedAt = Date()
         submitting = false
         result = nil
@@ -344,15 +353,32 @@ struct FormRoundView: View {
 
     private func insertUmlaut(_ ch: String, for f: FormItem) {
         if f.kind == "verb" {
-            switch focusedField {
+            let target = min(max(0, focusedField), 2)
+            if fieldFocus == target && UmlautBar.insertIntoFocusedTextView(ch) {
+                return
+            }
+            switch target {
             case 0: praet += ch
             case 1: part += ch
             default: aux += ch
             }
-            fieldFocus = focusedField
+            if fieldFocus == target {
+                UmlautBar.collapseFocusedSelectionToEnd()
+            } else {
+                collapseFieldSelection = true
+                fieldFocus = target
+            }
         } else if f.kind == "nomen" {
+            if fieldFocus == 0 && UmlautBar.insertIntoFocusedTextView(ch) {
+                return
+            }
             plural += ch
-            fieldFocus = 0
+            if fieldFocus == 0 {
+                UmlautBar.collapseFocusedSelectionToEnd()
+            } else {
+                collapseFieldSelection = true
+                fieldFocus = 0
+            }
         } else {
             let i = min(max(0, focusedField), max(0, gaps.count - 1))
             if i < gaps.count {
