@@ -16,6 +16,10 @@
     {"id": "umziehen", "stichwort": "umziehen", "satz": "Wir sind letztes Jahr nach Hamburg ___ (umziehen).", "antworten": ["umgezogen"], "hinweis": "trennbar: umziehen – umgezogen"},
     {"id": "unterschreiben", "stichwort": "unterschreiben", "satz": "Hast du den Vertrag schon ___ (unterschreiben)?", "antworten": ["unterschrieben"], "hinweis": "untrennbar: unterschreiben – unterschrieben"},
     {"id": "uebernehmen", "stichwort": "übernehmen", "satz": "Sie hat die Leitung des Projekts ___ (übernehmen).", "antworten": ["übernommen"], "hinweis": "untrennbar: übernehmen – übernommen"},
-    {"id": "untergehen", "stichwort": "untergehen", "satz": "Die Sonne ist schon ___ (untergehen).", "antworten": ["untergegangen"], "hinweis": "trennbar: untergehen – untergegangen"}
+    {"id": "untergehen", "stichwort": "untergehen", "satz": "Die Sonne ist schon ___ (untergehen).", "antworten": ["untergegangen"], "hinweis": "trennbar: untergehen – untergegangen"},
+    {"id": "uebergehen-nicht-beachten", "stichwort": "übergehen (= nicht beachten)", "satz": "Bei der Beförderung wurde sie schon zum zweiten Mal ___ (übergehen).", "antworten": ["übergangen"], "hinweis": "untrennbar: übergehen (= ignorieren) – übergangen"},
+    {"id": "umschreiben-erklaeren", "stichwort": "umschreiben (= anders ausdrücken)", "satz": "Er hat das Fachwort für die Kinder einfach ___ (umschreiben).", "antworten": ["umschrieben"], "hinweis": "untrennbar: umschreiben (= paraphrasieren) – umschrieben"},
+    {"id": "umstellen-umzingeln", "stichwort": "umstellen (= umzingeln)", "satz": "Einsatzkräfte hatten das gesamte Gelände ___ (umstellen).", "antworten": ["umstellt"], "hinweis": "untrennbar: umstellen (= umzingeln) – umstellt"},
+    {"id": "umstellen-anders-hinstellen", "stichwort": "umstellen (= anders hinstellen)", "satz": "Am Wochenende haben wir das Sofa und den Schrank ___ (umstellen).", "antworten": ["umgestellt"], "hinweis": "trennbar: umstellen (= woanders hinstellen) – umgestellt"}
   ]
 }

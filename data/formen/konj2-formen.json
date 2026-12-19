@@ -22,6 +22,8 @@
     {"id": "muessen", "stichwort": "müssen", "satz": "Wenn der Bus pünktlich wäre, ___ (müssen) wir nicht so früh los.", "antworten": ["müssten"], "hinweis": "müssen → müsste"},
     {"id": "duerfen", "stichwort": "dürfen", "satz": "Wenn ich nur ___ (dürfen)! Aber meine Eltern erlauben es nicht.", "antworten": ["dürfte"], "hinweis": "dürfen → dürfte (höfliche Bitte)"},
     {"id": "bringen", "stichwort": "bringen", "satz": "Selbst wenn wir uns streiten würden, ___ (bringen) uns das nicht weiter.", "antworten": ["brächte"], "hinweis": "bringen → brächte"},
-    {"id": "denken", "stichwort": "denken", "satz": "An deiner Stelle ___ (denken) ich noch einmal gründlich darüber nach.", "antworten": ["dächte"], "hinweis": "denken → dächte"}
+    {"id": "denken", "stichwort": "denken", "satz": "An deiner Stelle ___ (denken) ich noch einmal gründlich darüber nach.", "antworten": ["dächte"], "hinweis": "denken → dächte"},
+    {"id": "bekommen", "stichwort": "bekommen", "satz": "Mit besseren Noten ___ (bekommen) er sofort ein Stipendium.", "antworten": ["bekäme"], "hinweis": "bekommen → bekäme"},
+    {"id": "fahren", "stichwort": "fahren", "satz": "Wenn die Bahn streiken würde, ___ (fahren) ich mit dem Rad zur Arbeit.", "antworten": ["führe"], "hinweis": "fahren → führe"}
   ]
 }

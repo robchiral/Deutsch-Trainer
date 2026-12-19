@@ -1,0 +1,25 @@
+{
+  "set": "genitivverben",
+  "title": "Verben und Adjektive mit Genitiv",
+  "kind": "satz",
+  "item": "genitivverben",
+  "gruppe": "Präpositionen und Kasus",
+  "forms": [
+    {"id": "beduerfen", "stichwort": "bedürfen", "satz": "Das Projekt bedarf ___ (ein Gutachten).", "antworten": ["eines Gutachtens"], "hinweis": "bedürfen + Genitiv"},
+    {"id": "gedenken", "stichwort": "gedenken", "satz": "Am Jahrestag gedenken wir ___ (die Opfer).", "antworten": ["der Opfer"], "hinweis": "gedenken + Genitiv"},
+    {"id": "sich-bedienen", "stichwort": "sich bedienen", "satz": "Die Autorin bedient sich ___ (ein Pseudonym).", "antworten": ["eines Pseudonyms"], "hinweis": "sich einer Sache bedienen (+ Genitiv)"},
+    {"id": "sich-vergewissern", "stichwort": "sich vergewissern", "satz": "Sie vergewisserte sich noch einmal ___ (das Datum).", "antworten": ["des Datums"], "hinweis": "sich einer Sache vergewissern (+ Genitiv)"},
+    {"id": "sich-enthalten", "stichwort": "sich enthalten", "satz": "Er enthielt sich ___ (jeder Kommentar).", "antworten": ["jedes Kommentars", "jeden Kommentars"], "hinweis": "sich einer Sache enthalten (+ Genitiv)"},
+    {"id": "sich-annehmen", "stichwort": "sich annehmen", "satz": "Die neue Leiterin hat sich sofort ___ (das Problem) angenommen.", "antworten": ["des Problems"], "hinweis": "sich einer Sache annehmen (+ Genitiv)"},
+    {"id": "sich-erfreuen", "stichwort": "sich erfreuen", "satz": "Auf der Terrasse erfreuten sich die Gäste ___ (das Panorama).", "antworten": ["des Panoramas"], "hinweis": "sich einer Sache erfreuen (+ Genitiv)"},
+    {"id": "beschuldigen", "stichwort": "beschuldigen", "satz": "Die Staatsanwaltschaft beschuldigt ihn ___ (der Betrug).", "antworten": ["des Betrugs", "des Betruges"], "hinweis": "jemanden einer Sache beschuldigen (+ Genitiv)"},
+    {"id": "anklagen", "stichwort": "anklagen", "satz": "Der Zeuge wurde ___ (der Meineid) angeklagt.", "antworten": ["des Meineids", "des Meineides"], "hinweis": "jemanden einer Sache anklagen (+ Genitiv)"},
+    {"id": "verdaechtigen", "stichwort": "verdächtigen", "satz": "Die Polizei verdächtigt den Nachbarn ___ (der Einbruch).", "antworten": ["des Einbruchs", "des Einbruches"], "hinweis": "jemanden einer Sache verdächtigen (+ Genitiv)"},
+    {"id": "ueberfuehren", "stichwort": "überführen", "satz": "Die Ermittler konnten ihn ___ (der Steuerbetrug) überführen.", "antworten": ["des Steuerbetrugs", "des Steuerbetruges"], "hinweis": "jemanden einer Sache überführen (+ Genitiv)"},
+    {"id": "verweisen", "stichwort": "verweisen", "satz": "Der Schiedsrichter verwies den Spieler ___ (der Platz).", "antworten": ["des Platzes"], "hinweis": "jemanden einer Sache verweisen (+ Genitiv)"},
+    {"id": "bewusst", "stichwort": "sich bewusst sein", "satz": "Er ist sich ___ (das Risiko) völlig bewusst.", "antworten": ["des Risikos"], "hinweis": "sich einer Sache bewusst sein (+ Genitiv)"},
+    {"id": "sicher", "stichwort": "sich sicher sein", "satz": "Nach dem Gespräch war sie sich ___ (ihr Erfolg) sicher.", "antworten": ["ihres Erfolgs", "ihres Erfolges"], "hinweis": "sich einer Sache sicher sein (+ Genitiv)"},
+    {"id": "schuldig", "stichwort": "sich schuldig machen", "satz": "Er hat sich ___ (ein Verstoß) gegen die Regeln schuldig gemacht.", "antworten": ["eines Verstoßes"], "hinweis": "sich einer Sache schuldig machen (+ Genitiv)"},
+    {"id": "wuerdig", "stichwort": "würdig sein", "satz": "Er erwies sich ___ (das Vertrauen) als würdig.", "antworten": ["des Vertrauens"], "hinweis": "einer Sache würdig sein (+ Genitiv)"}
+  ]
+}

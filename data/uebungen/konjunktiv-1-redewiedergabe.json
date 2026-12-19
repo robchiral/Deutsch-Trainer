@@ -56,7 +56,7 @@
 
   {"id": "ca-038", "item": "redewiedergabe-alternativen", "type": "luecke", "text": "Den Experten ___ wird der Winter mild.", "answers": [["zufolge"]], "explanation": "Dativ + nachgestelltes zufolge."},
   {"id": "ce-095", "item": "redewiedergabe-alternativen", "type": "luecke", "text": "Nach ___ (die) Angaben des Ministeriums wurden 300 Stellen geschaffen.", "answers": [["den"]], "explanation": "nach + Dativ Plural: nach den Angaben."},
-  {"id": "vv-052", "item": "redewiedergabe-alternativen", "type": "luecke", "text": "___ Polizei gab es keine Verletzten.", "answers": [["Laut"]], "explanation": "laut + Quelle (ohne Artikel)."},
+  {"id": "rf-141", "item": "redewiedergabe-alternativen", "type": "luecke", "text": "Nach Ansicht ___ (die) Experten ___ (sein) die Maßnahmen nicht ausreichend.", "answers": [["der"], ["sind", "seien"]], "explanation": "nach Ansicht verlangt den Genitiv (der Experten); als Vorfeldglied löst es Inversion aus."},
   {"id": "ca-037", "item": "redewiedergabe-alternativen", "type": "auswahl", "text": "___ Angaben des Veranstalters kamen über 5000 Besucher.", "options": ["Nach", "Zufolge", "Wie"], "answer": "Nach", "explanation": "nach Angaben + Genitiv = laut."},
   {"id": "pk-065", "item": "redewiedergabe-alternativen", "type": "auswahl", "text": "Einer Studie ___ schläft jeder Dritte zu wenig.", "options": ["zufolge", "laut", "nach"], "answer": "zufolge", "explanation": "Dativ + nachgestelltes zufolge."},
   {"id": "vv-053", "item": "redewiedergabe-alternativen", "type": "auswahl", "text": "___ das Ministerium mitteilte, sollen die Regeln ab Juli gelten.", "options": ["Wie", "Was", "Dass"], "answer": "Wie", "explanation": "Quellenangabe: Wie … mitteilte, …"},

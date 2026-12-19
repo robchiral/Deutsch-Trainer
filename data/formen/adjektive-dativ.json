@@ -1,0 +1,23 @@
+{
+  "set": "adjektive-dativ",
+  "title": "Adjektive mit Dativ",
+  "kind": "satz",
+  "item": "adjektive-dativ",
+  "gruppe": "Adjektive",
+  "forms": [
+    {"id": "egal", "stichwort": "egal", "satz": "Es ist ___ (ich) völlig egal, wohin wir heute Abend gehen.", "antworten": ["mir"], "hinweis": "egal sein + Dativ"},
+    {"id": "peinlich", "stichwort": "peinlich", "satz": "Die Verwechslung war ___ (er) sichtlich peinlich.", "antworten": ["ihm"], "hinweis": "peinlich sein + Dativ"},
+    {"id": "unangenehm", "stichwort": "unangenehm", "satz": "Es ist ___ (ich) unangenehm, schon wieder nachzufragen.", "antworten": ["mir"], "hinweis": "unangenehm sein + Dativ"},
+    {"id": "recht", "stichwort": "recht", "satz": "Wäre es ___ (Sie) recht, wenn wir den Termin verschieben?", "antworten": ["Ihnen"], "hinweis": "recht sein + Dativ"},
+    {"id": "sympathisch", "stichwort": "sympathisch", "satz": "Die neue Abteilungsleiterin war ___ (ich) sofort sympathisch.", "antworten": ["mir"], "hinweis": "sympathisch sein + Dativ"},
+    {"id": "aehnlich", "stichwort": "ähnlich", "satz": "Die Tochter ist ___ (ihre Großmutter) verblüffend ähnlich.", "antworten": ["ihrer Großmutter"], "hinweis": "ähnlich sein + Dativ"},
+    {"id": "dankbar", "stichwort": "dankbar", "satz": "Ich bin ___ (du) für deine schnelle Hilfe wirklich dankbar.", "antworten": ["dir"], "hinweis": "dankbar sein + Dativ"},
+    {"id": "behilflich", "stichwort": "behilflich", "satz": "Könnte ich ___ (Sie) beim Tragen der Koffer behilflich sein?", "antworten": ["Ihnen"], "hinweis": "behilflich sein + Dativ"},
+    {"id": "bekannt", "stichwort": "bekannt", "satz": "Dieser Name ist ___ (ich) leider überhaupt nicht bekannt.", "antworten": ["mir"], "hinweis": "bekannt sein + Dativ"},
+    {"id": "fremd", "stichwort": "fremd", "satz": "Solche Gedankengänge sind ___ (er) völlig fremd.", "antworten": ["ihm"], "hinweis": "fremd sein + Dativ"},
+    {"id": "treu", "stichwort": "treu", "satz": "Viele Stammkunden bleiben ___ (ihr Bäcker) jahrelang treu.", "antworten": ["ihrem Bäcker"], "hinweis": "treu sein/bleiben + Dativ"},
+    {"id": "ueberlegen", "stichwort": "überlegen", "satz": "Die Gäste waren ___ (unsere Mannschaft) technisch klar überlegen.", "antworten": ["unserer Mannschaft"], "hinweis": "überlegen sein + Dativ"},
+    {"id": "klar", "stichwort": "klar", "satz": "Erst nach dem Gespräch wurde ___ (sie, Sg.) das Ausmaß des Problems klar.", "antworten": ["ihr"], "hinweis": "klar sein/werden + Dativ"},
+    {"id": "wichtig", "stichwort": "wichtig", "satz": "Pünktlichkeit ist ___ (mein Chef) besonders wichtig.", "antworten": ["meinem Chef"], "hinweis": "wichtig sein + Dativ"}
+  ]
+}

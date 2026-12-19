@@ -38,6 +38,7 @@
     {"id": "dunkel", "stichwort": "dunkel", "satz": "Der neue Stoff ist etwas ___ (dunkel) als der alte.", "antworten": ["dunkler"], "hinweis": "dunkel – dunkler (das e fällt weg)"},
     {"id": "dunkel-attributiv", "stichwort": "dunkel (vor Nomen)", "satz": "Sie trug einen ganz ___ (dunkel) Mantel.", "antworten": ["dunklen"], "hinweis": "vor einer Endung fällt das e weg: einen dunklen Mantel"},
     {"id": "sensibel", "stichwort": "sensibel", "satz": "Er ist ein sehr ___ (sensibel) Mensch.", "antworten": ["sensibler"], "hinweis": "-el/-er-Adjektive verlieren vor Endungen das e: ein sensibler Mensch"},
-    {"id": "wenig", "stichwort": "wenig", "satz": "Ich habe ___ (wenig) Zeit als du.", "antworten": ["weniger"], "hinweis": "wenig – weniger – am wenigsten"}
+    {"id": "wenig", "stichwort": "wenig", "satz": "Ich habe ___ (wenig) Zeit als du.", "antworten": ["weniger"], "hinweis": "wenig – weniger – am wenigsten"},
+    {"id": "lang", "stichwort": "lang", "satz": "Die Fahrt dauerte deutlich ___ (lang) als geplant.", "antworten": ["länger"], "hinweis": "lang – länger – am längsten"}
   ]
 }
