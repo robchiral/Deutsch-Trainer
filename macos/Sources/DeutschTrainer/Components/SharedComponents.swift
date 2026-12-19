@@ -1553,63 +1553,50 @@ struct PageHeader<Leading: View, Trailing: View>: View {
 struct FlowLayout: Layout {
     var spacing: CGFloat = 8
     var lineSpacing: CGFloat = 8
-    var lineAlignment: VerticalAlignment = .center
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let maxW = proposal.width ?? .infinity
-        var x: CGFloat = 0
-        var y: CGFloat = 0
-        var lineH: CGFloat = 0
-        var usedW: CGFloat = 0
-
-        for view in subviews {
-            let sz = view.sizeThatFits(.unspecified)
-            if x > 0 && x + sz.width > maxW {
-                x = 0
-                y += lineH + lineSpacing
-                lineH = 0
-            }
-            usedW = max(usedW, x + sz.width)
-            x += sz.width + spacing
-            lineH = max(lineH, sz.height)
-        }
-        return CGSize(width: min(maxW, usedW), height: y + lineH)
+    // Ideal sizes are independent of the proposed width. SwiftUI refreshes the
+    // cache when subviews change, including when a gap grows as the user types.
+    func makeCache(subviews: Subviews) -> [CGSize] {
+        subviews.map { $0.sizeThatFits(.unspecified) }
     }
 
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        var lines: [[(LayoutSubview, CGSize)]] = []
-        var current: [(LayoutSubview, CGSize)] = []
-        var lineW: CGFloat = 0
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout [CGSize]) -> CGSize {
+        layout(cache, width: proposal.width ?? .infinity)
+    }
 
-        for view in subviews {
-            let sz = view.sizeThatFits(.unspecified)
-            if !current.isEmpty && lineW + spacing + sz.width > bounds.width {
-                lines.append(current)
-                current = [(view, sz)]
-                lineW = sz.width
-            } else {
-                lineW += (current.isEmpty ? 0 : spacing) + sz.width
-                current.append((view, sz))
-            }
-        }
-        if !current.isEmpty { lines.append(current) }
-
-        var y = bounds.minY
-        for line in lines {
-            let lineH = line.map { $0.1.height }.max() ?? 0
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout [CGSize]) {
+        let sizes = cache
+        layout(sizes, width: bounds.width) { indices, y, height in
             var x = bounds.minX
-            for (view, sz) in line {
-                let dy: CGFloat
-                switch lineAlignment {
-                case .top: dy = 0
-                case .bottom: dy = lineH - sz.height
-                default: dy = (lineH - sz.height) / 2
-                }
-                view.place(at: CGPoint(x: x, y: y + dy), proposal: ProposedViewSize(sz))
-                x += sz.width + spacing
+            for i in indices {
+                let size = sizes[i]
+                let origin = CGPoint(x: x, y: bounds.minY + y + (height - size.height) / 2)
+                subviews[i].place(at: origin, proposal: ProposedViewSize(size))
+                x += size.width + spacing
             }
-            y += lineH + lineSpacing
         }
+    }
+
+    @discardableResult
+    func layout(_ sizes: [CGSize], width: CGFloat, placeLine: (Range<Int>, CGFloat, CGFloat) -> Void = { _, _, _ in }) -> CGSize {
+        var start = 0
+        var lineWidth: CGFloat = 0
+        var lineHeight: CGFloat = 0
+        var usedWidth: CGFloat = 0
+        var y: CGFloat = 0
+        for (i, size) in sizes.enumerated() {
+            if i > start && lineWidth + spacing + size.width > width {
+                placeLine(start..<i, y, lineHeight)
+                y += lineHeight + lineSpacing
+                start = i
+                lineWidth = 0
+                lineHeight = 0
+            }
+            lineWidth += (i == start ? 0 : spacing) + size.width
+            lineHeight = max(lineHeight, size.height)
+            usedWidth = max(usedWidth, lineWidth)
+        }
+        if start < sizes.count { placeLine(start..<sizes.count, y, lineHeight) }
+        return CGSize(width: min(width, usedWidth), height: y + lineHeight)
     }
 }
 
@@ -1713,6 +1700,7 @@ struct LoadingView: View {
         .opacity(visible ? 1 : 0)
         .task {
             try? await Task.sleep(nanoseconds: 220_000_000)
+            guard !Task.isCancelled else { return }
             withAnimation(.easeOut(duration: 0.15)) {
                 visible = true
             }

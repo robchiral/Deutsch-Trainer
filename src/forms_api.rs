@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use axum::Json;
 use axum::extract::{Query, State};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::api::{ApiResult, bad_request, not_found};
@@ -77,13 +77,14 @@ fn find_form<'a>(forms: &'a Forms, personal: &'a [Form], id: &str) -> Option<&'a
 }
 
 #[derive(Default)]
-struct QueueOpts<'a> {
-    set: Option<&'a str>,
-    limit: usize,
+pub(crate) struct QueueOpts<'a> {
+    pub set: Option<&'a str>,
+    pub limit: usize,
     /// Pull pending learning steps forward immediately (skip waiting screen).
-    ahead: bool,
+    pub ahead: bool,
     /// Practice future REVIEW forms not yet reviewed today ("Vorausüben").
-    future: bool,
+    pub future: bool,
+    pub reviews_only: bool,
 }
 
 fn vocab_id(form_id: &str) -> Option<i64> {
@@ -116,7 +117,7 @@ fn build_queue(
     w: &[f64; fsrs::PARAMS],
     opts: QueueOpts<'_>,
 ) -> Queue {
-    let QueueOpts { set, limit: n, ahead, future } = opts;
+    let QueueOpts { set, limit: n, ahead, future, reviews_only } = opts;
     let (day_start, day_end) = util::day_bounds(now);
     let in_set = |f: &Form| set.is_none_or(|s| f.set == s);
     let card = |id: &str| cards.get(id).copied().unwrap_or_default();
@@ -133,6 +134,8 @@ fn build_queue(
     let mut future_due: Vec<(i64, u64, &str, &str)> = Vec::new();
     let mut soon: Vec<(i64, &str)> = Vec::new();
     let (mut learning, mut young, mut mature, mut ahead_count) = (0, 0, 0, 0);
+    let mut fresh_left = 0;
+    let mut flagged = Vec::new();
     let mut later = Vec::new();
     for f in forms.all.iter().chain(personal.iter()).filter(|f| in_set(f)) {
         let c = card(&f.id);
@@ -140,7 +143,13 @@ fn build_queue(
             later.push(c.due.unwrap_or(now));
         }
         match (c.state, c.due) {
-            (fsrs::NEW, _) => {}
+            (fsrs::NEW, _) => {
+                if f.set == crate::forms::VOCAB_SET && c.priority > 0 {
+                    flagged.push((-c.priority, f.id.as_str()));
+                } else {
+                    fresh_left += 1;
+                }
+            }
             (fsrs::LEARN | fsrs::RELEARN, Some(at)) if at <= now + LEARN_AHEAD_SECS => {
                 learning += 1;
                 if n > 0 {
@@ -174,42 +183,29 @@ fn build_queue(
         }
     }
     later.sort_unstable();
-    // Only prioritized custom cards bypass the daily new-form limit.
-    let is_priority_custom = |f: &Form| f.set == crate::forms::VOCAB_SET && cards.get(&f.id).is_some_and(|c| c.state == fsrs::NEW && c.priority > 0);
-    if n == 0 {
-        let flagged = personal.iter().filter(|f| in_set(f) && is_priority_custom(f)).count();
-        let unseen = forms.all.iter().chain(personal.iter()).filter(|f| in_set(f) && cards.get(&f.id).is_none_or(|c| c.state == fsrs::NEW)).count();
-        let fresh_left = unseen.saturating_sub(flagged);
-        return Queue {
-            picks: Vec::new(),
-            next_in: None,
-            soon_first: None,
-            learning,
-            young,
-            mature,
-            new_left: if set.is_some() { fresh_left } else { new_left.min(fresh_left) },
-            flagged,
-            ahead_count,
-            later,
-        };
-    }
+    let new_left = new_left.min(fresh_left);
     learning_due.sort();
-    let interleaved = interleave_by_set(review_due);
-    soon.sort();
-    let mut flagged: Vec<(i64, &str)> =
-        personal.iter().filter(|f| in_set(f) && is_priority_custom(f)).filter_map(|f| cards.get(&f.id).map(|c| (-c.priority, f.id.as_str()))).collect();
-    flagged.sort();
-    let fresh: Vec<&Form> = intro_order(forms, personal, set).into_iter().filter(|f| card(&f.id).state == fsrs::NEW && !is_priority_custom(f)).collect();
-    // Single-list view reports all remaining unseen forms (no daily limit).
-    let fresh_left = fresh.len();
-
-    let mut picks: Vec<String> = learning_due.iter().map(|(_, id)| id.to_string()).collect();
-    picks.extend(interleaved.into_iter().map(str::to_string));
-    picks.extend(flagged.iter().map(|(_, id)| id.to_string()));
-    picks.extend(fresh.into_iter().take(new_left.min(n)).map(|f| f.id.clone()));
+    let mut picks: Vec<String> = learning_due.iter().take(n).map(|(_, id)| id.to_string()).collect();
+    if picks.len() < n {
+        picks.extend(interleave_by_set(review_due).into_iter().take(n - picks.len()).map(str::to_string));
+    }
+    if !reviews_only && picks.len() < n {
+        flagged.sort();
+        picks.extend(flagged.iter().take(n - picks.len()).map(|(_, id)| id.to_string()));
+        let needed = new_left.min(n - picks.len());
+        // The full introduction order is only needed when new cards fit in this batch.
+        if needed > 0 {
+            let fresh = intro_order(forms, personal, set).into_iter().filter(|f| {
+                let c = card(&f.id);
+                c.state == fsrs::NEW && !(f.set == crate::forms::VOCAB_SET && c.priority > 0)
+            });
+            picks.extend(fresh.take(needed).map(|f| f.id.clone()));
+        }
+    }
     let mut next_in = None;
     let mut soon_first = None;
-    if picks.is_empty() {
+    if n > 0 && picks.is_empty() && (!reviews_only || (new_left == 0 && flagged.is_empty())) {
+        soon.sort();
         if future && !future_due.is_empty() {
             picks.extend(interleave_by_set(future_due).into_iter().map(str::to_string));
         } else if ahead {
@@ -227,23 +223,28 @@ fn build_queue(
         learning,
         young,
         mature,
-        new_left: if set.is_some() { fresh_left } else { new_left.min(fresh_left) },
+        new_left,
         flagged: flagged.len(),
         ahead_count,
         later,
     }
 }
 
-/// Today's form counts computed from pre-loaded card and active custom-card IDs (no DB lock needed).
-pub fn today_counts_from(forms: &Forms, personal_ids: &[i64], cards: &HashMap<String, FormCard>, per_day: u32, now: i64) -> Value {
-    let personal: Vec<Form> = personal_ids
+/// Counts only need the identities of active custom cards.
+fn personal_keys(personal_ids: &[i64]) -> Vec<Form> {
+    personal_ids
         .iter()
         .map(|id| Form {
             id: format!("{}:{id}", crate::forms::VOCAB_SET),
             set: crate::forms::VOCAB_SET.into(),
             ..Default::default()
         })
-        .collect();
+        .collect()
+}
+
+/// Today's form counts computed from pre-loaded card and active custom-card IDs (no DB lock needed).
+pub fn today_counts_from(forms: &Forms, personal_ids: &[i64], cards: &HashMap<String, FormCard>, per_day: u32, now: i64) -> Value {
+    let personal = personal_keys(personal_ids);
     build_queue(forms, &personal, cards, per_day, now, &fsrs::W, QueueOpts::default()).counts()
 }
 
@@ -255,14 +256,7 @@ pub fn summary_from(
     per_day: u32,
     now: i64,
 ) -> (Value, Value) {
-    let personal: Vec<Form> = personal_ids
-        .iter()
-        .map(|id| Form {
-            id: format!("{}:{id}", crate::forms::VOCAB_SET),
-            set: crate::forms::VOCAB_SET.into(),
-            ..Default::default()
-        })
-        .collect();
+    let personal = personal_keys(personal_ids);
     let counts = build_queue(forms, &personal, cards, per_day, now, &fsrs::W, QueueOpts::default()).counts();
     let personal_meta = crate::forms::personal_set();
     let mut area_order: Vec<&str> = Vec::new();
@@ -303,13 +297,6 @@ pub fn summary_from(
         .collect();
     let progress = json!({ "learned": learned, "mature": mature, "total": total, "areas": areas });
     (counts, progress)
-}
-
-/// Today's form counts for Üben and the home page.
-pub fn today_counts(st: &Shared, db: &rusqlite::Connection, per_day: u32, now: i64) -> anyhow::Result<Value> {
-    let personal_ids = db::vocab_active_ids(db)?;
-    let cards = db::form_cards(db)?;
-    Ok(today_counts_from(&st.forms, &personal_ids, &cards, per_day, now))
 }
 
 /// Public form payload with solutions stripped.
@@ -356,37 +343,55 @@ fn five() -> usize {
     5
 }
 
-pub async fn next(State(st): State<Shared>, Query(q): Query<NextQuery>) -> ApiResult {
-    let now = util::now();
-    let day_end = util::day_bounds(now).1;
-    let (settings, cards, personal) = {
-        let db = st.db();
-        let settings = db::get_settings(&db)?;
-        let cards = db::form_cards(&db)?;
-        let personal = load_personal(&db)?;
-        (settings, cards, personal)
+#[derive(Serialize)]
+pub(crate) struct FormRound {
+    pub items: Vec<Value>,
+    counts: Value,
+    pub next_in: Option<i64>,
+    hold: bool,
+    set_title: Option<String>,
+}
+
+pub async fn next(State(st): State<Shared>, Query(q): Query<NextQuery>) -> ApiResult<FormRound> {
+    let db = st.db();
+    let settings = db::get_settings(&db)?;
+    let opts = QueueOpts {
+        set: q.set.as_deref(),
+        limit: q.n.min(30),
+        ahead: q.ahead,
+        future: q.mode.as_deref() == Some("ahead"),
+        reviews_only: q.reviews_only,
     };
-    let w = settings.form_profile().w;
-    let mut queue = build_queue(
-        &st.forms,
-        &personal,
-        &cards,
-        settings.form_limit(),
-        now,
-        &w,
-        QueueOpts { set: q.set.as_deref(), limit: q.n.clamp(0, 30), ahead: q.ahead, future: q.mode.as_deref() == Some("ahead") },
-    );
-    if q.reviews_only {
-        queue.picks.retain(|id| cards.get(id).is_some_and(|c| c.state != fsrs::NEW));
-    }
+    Ok(Json(next_round(&db, &st.forms, &settings, util::now(), opts)?))
+}
+
+pub(crate) fn next_round(
+    db: &rusqlite::Connection, forms: &Forms, settings: &db::Settings, now: i64, opts: QueueOpts<'_>,
+) -> anyhow::Result<FormRound> {
+    let (day_start, day_end) = util::day_bounds(now);
+    let cards = db::form_cards(db)?;
+    let personal = if opts.set.is_some_and(|set| set != crate::forms::VOCAB_SET) {
+        Vec::new()
+    } else if opts.limit == 0 {
+        personal_keys(&db::vocab_active_ids(db)?)
+    } else {
+        load_personal(db)?
+    };
+    let set_title = opts.set.and_then(|set| {
+        if set == crate::forms::VOCAB_SET {
+            Some(crate::forms::personal_set().title)
+        } else {
+            forms.sets.iter().find(|s| s.set == set).map(|s| s.title.clone())
+        }
+    });
+    let queue = build_queue(forms, &personal, &cards, settings.form_limit(), now, &settings.form_profile().w, opts);
     let hold = if let Some(ref fid) = queue.soon_first {
-        let day_start = util::day_bounds(now).0;
-        db::misses_since(&st.db(), "form", fid, day_start)? >= HOLD_AFTER_MISSES
+        db::misses_since(db, "form", fid, day_start)? >= HOLD_AFTER_MISSES
     } else {
         false
     };
-    let items: Vec<Value> = queue.picks.iter().filter_map(|id| find_form(&st.forms, &personal, id)).map(|f| public(f, cards.get(&f.id), now, day_end)).collect();
-    Ok(Json(json!({ "items": items, "counts": queue.counts(), "next_in": queue.next_in, "hold": hold })))
+    let items = queue.picks.iter().filter_map(|id| find_form(forms, &personal, id)).map(|f| public(f, cards.get(&f.id), now, day_end)).collect();
+    Ok(FormRound { items, counts: queue.counts(), next_in: queue.next_in, hold, set_title })
 }
 
 /// Per-list progress overview for Home and Curriculum.

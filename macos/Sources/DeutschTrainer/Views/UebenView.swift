@@ -34,7 +34,7 @@ struct UebenView: View {
 
     @State private var screen: ScreenState = .loading("Übung wird vorbereitet …")
     @State private var loadGeneration = 0
-    @State private var bankSinceForms = 0
+    @State private var grammarSinceForms = 0
     @State private var listTitle: String = ""
     @State private var listCounts: QueueCounts?
     @State private var undoStack: [UndoStep] = []
@@ -168,7 +168,7 @@ struct UebenView: View {
             }
         }
         .task(id: "\(filter.rawValue)|\(ahead)|\(formSet ?? "")") {
-            bankSinceForms = 0
+            grammarSinceForms = 0
             undoStack.removeAll()
             syncUndoAction()
             await loadNext()
@@ -722,88 +722,40 @@ struct UebenView: View {
 
         beginDelayedLoading("Übung wird vorbereitet …", generation: gen)
 
-        if filter == .alles && app.formsEvery > 0 && bankSinceForms >= app.formsEvery {
-            let path: String
-            if ahead {
-                path = "/api/forms/next?n=5&mode=ahead"
-            } else {
-                let grammarDue = app.badges?.topics.due ?? 0
-                path = "/api/forms/next?n=5\(grammarDue > 0 ? "&reviews_only=true" : "")"
-            }
-            if let r: FormsNextResponse = try? await app.api.get(path), !r.items.isEmpty {
-                guard gen == loadGeneration, !Task.isCancelled else { return }
-                cancelDelayedLoading()
-                resetExerciseState()
-                bankSinceForms = 0
-                screen = .formRound(id: UUID(), items: r.items, startIndex: 0)
-                return
-            }
-            guard gen == loadGeneration, !Task.isCancelled else { return }
-        }
-
         do {
-            let path = ahead ? "/api/drill/next?mode=ahead" : "/api/drill/next"
+            var params: [String] = []
+            if ahead { params.append("mode=ahead") }
+            if filter == .alles { params.append("since_forms=\(grammarSinceForms)") }
+            let path = "/api/drill/next" + (params.isEmpty ? "" : "?" + params.joined(separator: "&"))
             let data: DrillNextResponse = try await app.api.get(path)
             guard gen == loadGeneration, !Task.isCancelled else { return }
+            cancelDelayedLoading()
+            resetExerciseState()
 
-            if data.done == true {
-                if filter == .alles {
-                    let formsPath = ahead ? "/api/forms/next?n=10&mode=ahead" : "/api/forms/next?n=10"
-                    if let r: FormsNextResponse = try? await app.api.get(formsPath) {
-                        guard gen == loadGeneration, !Task.isCancelled else { return }
-                        if !r.items.isEmpty {
-                            cancelDelayedLoading()
-                            resetExerciseState()
-                            bankSinceForms = 0
-                            screen = .formRound(id: UUID(), items: r.items, startIndex: 0)
-                            return
-                        }
-                        if let nextIn = r.next_in, nextIn > 0 {
-                            cancelDelayedLoading()
-                            resetExerciseState()
-                            startWaiting(seconds: nextIn, hold: r.hold ?? false) {
-                                Task { await pullFormsAhead() }
-                            } onDue: {
-                                Task { await loadNext() }
-                            }
-                            return
-                        }
-                    }
-                    guard gen == loadGeneration, !Task.isCancelled else { return }
-                }
-                cancelDelayedLoading()
-                resetExerciseState()
-                await showDone(generation: gen)
-                return
-            }
-
-            if data.early == true {
-                let formsPath = ahead ? "/api/forms/next?n=5&mode=ahead" : "/api/forms/next?n=5"
-                let formsResp: FormsNextResponse? = filter == .alles ? (try? await app.api.get(formsPath)) : nil
-                guard gen == loadGeneration, !Task.isCancelled else { return }
-                if let items = formsResp?.items, !items.isEmpty {
-                    cancelDelayedLoading()
-                    resetExerciseState()
-                    bankSinceForms = 0
-                    screen = .formRound(id: UUID(), items: items, startIndex: 0)
-                    return
-                }
-                if (data.bank != nil && data.follow_up_id == nil) || data.hold == true {
-                    cancelDelayedLoading()
-                    resetExerciseState()
-                    let waitSecs = min(data.due_in ?? 60, formsResp?.next_in ?? Int.max)
-                    startWaiting(seconds: waitSecs, hold: data.hold ?? false) {
-                        presentDrillPayload(data, generation: gen)
+            if let round = data.forms {
+                if !round.items.isEmpty {
+                    grammarSinceForms = 0
+                    screen = .formRound(id: UUID(), items: round.items, startIndex: 0)
+                } else if let nextIn = round.next_in, nextIn > 0 {
+                    startWaiting(seconds: nextIn, hold: round.hold ?? false) {
+                        Task { await pullFormsAhead() }
                     } onDue: {
                         Task { await loadNext() }
                     }
-                    return
+                } else {
+                    await showDone(generation: gen)
                 }
+            } else if data.done == true {
+                await showDone(generation: gen)
+            } else if data.early == true && ((data.bank != nil && data.follow_up_id == nil) || data.hold == true) {
+                startWaiting(seconds: data.due_in ?? 60, hold: data.hold ?? false) {
+                    presentDrillPayload(data, generation: gen)
+                } onDue: {
+                    Task { await loadNext() }
+                }
+            } else {
+                presentDrillPayload(data, generation: gen)
             }
-
-            cancelDelayedLoading()
-            resetExerciseState()
-            presentDrillPayload(data, generation: gen)
         } catch {
             guard gen == loadGeneration, !Task.isCancelled else { return }
             cancelDelayedLoading()
@@ -813,7 +765,7 @@ struct UebenView: View {
     }
 
     private func presentDrillPayload(_ data: DrillNextResponse, generation: Int) {
-        bankSinceForms += 1
+        grammarSinceForms += 1
         if let card = data.card, let bank = data.bank {
             screen = .bank(id: UUID(), card: card, exercise: bank, followUpID: data.follow_up_id, initialResponse: nil)
         } else if let card = data.card, let ex = data.exercise {
@@ -842,16 +794,10 @@ struct UebenView: View {
             if let formSet, !formSet.isEmpty, let enc = formSet.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) {
                 q += "&set=\(enc)"
             }
-            let query = q
-            async let nextTask: FormsNextResponse = app.api.get(query)
-            async let ovTask: FormsOverviewResponse? = (formSet != nil && !formSet!.isEmpty) ? (try? await app.api.get("/api/forms/overview")) : nil
-            let r = try await nextTask
-            let ov = await ovTask
+            let r: FormsNextResponse = try await app.api.get(q)
             guard gen == loadGeneration, !Task.isCancelled else { return }
-            if let ov, let formSet {
-                listTitle = ov.sets.first(where: { $0.set == formSet })?.title ?? formSet
-            }
-            if formSet != nil && !formSet!.isEmpty {
+            if let formSet, !formSet.isEmpty {
+                listTitle = r.set_title ?? formSet
                 listCounts = r.counts
             }
             cancelDelayedLoading()
@@ -902,8 +848,9 @@ struct UebenView: View {
     }
 
     private func showDone(generation: Int) async {
-        let stats: StatsResponse? = try? await app.api.get("/api/stats")
-        let hist: ErrorHistoryResponse? = try? await app.api.get("/api/errors/history?days=1&source=all")
+        async let statsTask: StatsResponse? = try? await app.api.get("/api/stats")
+        async let historyTask: ErrorHistoryResponse? = try? await app.api.get("/api/errors/history?days=1&source=all")
+        let (stats, hist) = await (statsTask, historyTask)
         guard generation == loadGeneration, !Task.isCancelled else { return }
         if let stats { app.applyBadgesFromStats(stats) }
         let onlyErrors = (hist?.items ?? []).filter { $0.kind == "error" }
@@ -970,6 +917,7 @@ struct UebenView: View {
     }
 
     private func submitBank(card: CardInfo, exercise: BankExercise, followUpID: Int64?, response: [String: Any], ms: Int) {
+        guard !bankGrading, bankResult == nil else { return }
         bankGrading = true
         let usedHint = hintStage
         NSApp.keyWindow?.makeFirstResponder(nil)
@@ -1240,7 +1188,7 @@ struct UebenView: View {
                 case .bankAnswer(let attemptID, let card, let exercise, let followUpID, let usedHint):
                     let undoPath = followUpID != nil ? "/api/drill/undo-answer" : "/api/bank/undo"
                     let _: OKResponse = try await app.api.post(undoPath, body: ["attempt_id": attemptID])
-                    bankSinceForms = max(0, bankSinceForms - 1)
+                    grammarSinceForms = max(0, grammarSinceForms - 1)
                     resetExerciseState()
                     hintStage = usedHint
                     screen = .bank(id: UUID(), card: card, exercise: exercise, followUpID: followUpID, initialResponse: nil)
@@ -1249,7 +1197,7 @@ struct UebenView: View {
 
                 case .aiDrillAnswer(let attemptID, let card, let exercise, let isAI):
                     let _: OKResponse = try await app.api.post("/api/drill/undo-answer", body: ["attempt_id": attemptID])
-                    bankSinceForms = max(0, bankSinceForms - 1)
+                    grammarSinceForms = max(0, grammarSinceForms - 1)
                     resetExerciseState()
                     aiFocusTrigger += 1
                     screen = .aiDrill(id: UUID(), card: card, exercise: exercise, ai: isAI)

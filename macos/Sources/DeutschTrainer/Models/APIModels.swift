@@ -275,20 +275,7 @@ struct DrillNextResponse: Codable {
     var early: Bool?
     var due_in: Int?
     var hold: Bool?
-    var counts: DrillCombinedCounts?
-}
-
-struct DrillCombinedCounts: Codable {
-    var due: Int?
-    var learning: Int?
-    var young: Int?
-    var mature: Int?
-    var new_left: Int?
-    var new_total: Int?
-    var ahead: Int?
-    var later: Int?
-    var later_first: Int64?
-    var forms: QueueCounts?
+    var forms: FormsNextResponse?
 }
 
 struct GapResult: Codable {
@@ -376,6 +363,7 @@ struct FormItem: Codable, Identifiable {
 }
 
 struct FormsNextResponse: Codable {
+    var set_title: String?
     var items: [FormItem]
     var counts: QueueCounts
     var next_in: Int?
