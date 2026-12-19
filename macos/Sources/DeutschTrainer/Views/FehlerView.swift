@@ -709,21 +709,51 @@ private struct ErrorPracticeSessionView: View {
 
 // MARK: - Fehler Verlauf
 
+struct HistoryGroup: Identifiable {
+    let id: String
+    let title: String
+    let category: String?
+    let items: [ErrorHistoryEntry]
+
+    static func groups(_ items: [ErrorHistoryEntry], byDay: Bool) -> [HistoryGroup] {
+        if byDay {
+            // Preserve the server's order, including within each day.
+            var order: [Int64] = []
+            var days: [Int64: [ErrorHistoryEntry]] = [:]
+            for item in items {
+                if days[item.day] == nil { order.append(item.day) }
+                days[item.day, default: []].append(item)
+            }
+            return order.map { day in
+                HistoryGroup(id: "day-\(day)", title: TextUtilities.formatHistoryDay(day), category: nil, items: days[day]!)
+            }
+        }
+        return Dictionary(grouping: items, by: \.category).sorted { a, b in
+            if a.value.count != b.value.count { return a.value.count > b.value.count }
+            return a.key.localizedCompare(b.key) == .orderedAscending
+        }.map { category, entries in
+            HistoryGroup(id: "cat-\(category)", title: category, category: category, items: entries)
+        }
+    }
+}
+
 private struct ErrorHistoryView: View {
     @EnvironmentObject var app: AppModel
-    let presetDays: Int?
 
     @State private var days: Int
     @State private var source: String
     @State private var groupBy: String
     @State private var data: ErrorHistoryResponse?
+    @State private var groups: [HistoryGroup] = []
+
+    private var historyPath: String { "/api/errors/history?days=\(days)&source=\(source)" }
+
     @State private var loading = true
     @State private var error: Error?
     @State private var addedManualKeys: Set<String> = []
     @State private var expandedGroups: Set<String> = []
 
     init(presetDays: Int?) {
-        self.presetDays = presetDays
         let savedDays = UserDefaults.standard.integer(forKey: "fehler-verlauf-days")
         let initialDays = presetDays ?? ([1, 7, 14, 30].contains(savedDays) ? savedDays : 7)
         let savedSrc = UserDefaults.standard.string(forKey: "fehler-verlauf-source") ?? "free"
@@ -795,64 +825,29 @@ private struct ErrorHistoryView: View {
                     PanelCard {
                         Text("Keine Einträge für diesen Filter.").foregroundStyle(.secondary)
                     }
-                } else if groupBy == "day" {
-                    let dayGroups = groupedByDay(data.items)
-                    ForEach(dayGroups, id: \.0) { dayTs, items in
-                        let key = "day-\(dayTs)"
-                        groupPanel(
-                            key: key,
-                            title: TextUtilities.formatHistoryDay(dayTs),
-                            count: items.count,
-                            practiceCategory: nil,
-                            openCount: 0,
-                            items: items,
-                            showCategory: true,
-                            twoCol: width >= 820
-                        )
-                    }
                 } else {
-                    let catGroups = groupedByCategory(data.items)
-                    ForEach(catGroups, id: \.0) { cat, items in
-                        let key = "cat-\(cat)"
-                        groupPanel(
-                            key: key,
-                            title: cat,
-                            count: items.count,
-                            practiceCategory: cat,
-                            openCount: data.open_by_category[cat] ?? 0,
-                            items: items,
-                            showCategory: false,
-                            twoCol: width >= 820
-                        )
+                    ForEach(groups) { group in
+                        groupPanel(group, openCount: group.category.flatMap { data.open_by_category[$0] } ?? 0,
+                                   twoCol: width >= 820)
                     }
                 }
             }
         }
         .onChange(of: days) { _, v in
             UserDefaults.standard.set(v, forKey: "fehler-verlauf-days")
-            Task { await load() }
         }
         .onChange(of: source) { _, v in
             app.saveString(v, forKey: "fehler-verlauf-source")
-            Task { await load() }
         }
         .onChange(of: groupBy) { _, v in
             app.saveString(v, forKey: "fehler-verlauf-group")
-            resetDefaultExpansion()
+            regroup()
         }
-        .task { await load() }
+        .task(id: historyPath) { await load() }
     }
 
-    private func groupPanel(
-        key: String,
-        title: String,
-        count: Int,
-        practiceCategory: String?,
-        openCount: Int,
-        items: [ErrorHistoryEntry],
-        showCategory: Bool,
-        twoCol: Bool
-    ) -> some View {
+    private func groupPanel(_ group: HistoryGroup, openCount: Int, twoCol: Bool) -> some View {
+        let key = group.id
         let isOpen = Binding(
             get: { expandedGroups.contains(key) },
             set: { on in if on { expandedGroups.insert(key) } else { expandedGroups.remove(key) } }
@@ -861,10 +856,10 @@ private struct ErrorHistoryView: View {
         return PanelCard {
             AppDisclosure(isExpanded: isOpen, tintLabel: false) {
                 HStack(spacing: 8) {
-                    Text(title).font(Theme.Typography.panelTitle).foregroundStyle(Theme.text)
-                    Text("\(count)").font(.system(size: 13)).foregroundStyle(Theme.muted).monospacedDigit()
+                    Text(group.title).font(Theme.Typography.panelTitle).foregroundStyle(Theme.text)
+                    Text("\(group.items.count)").font(.system(size: 13)).foregroundStyle(Theme.muted).monospacedDigit()
                     Spacer()
-                    if let cat = practiceCategory, openCount > 0 {
+                    if let cat = group.category, openCount > 0 {
                         Button("Üben (\(openCount))") {
                             app.navigate(to: .fehler(tab: .ueben, sessionCategory: cat, extraRound: false))
                         }
@@ -876,8 +871,8 @@ private struct ErrorHistoryView: View {
                     ? [GridItem(.flexible(), spacing: 28, alignment: .top), GridItem(.flexible(), spacing: 28, alignment: .top)]
                     : [GridItem(.flexible(), alignment: .top)]
                 LazyVGrid(columns: cols, alignment: .leading, spacing: 14) {
-                    ForEach(items) { e in
-                        historyEntryCard(e, showCategory: showCategory)
+                    ForEach(group.items) { e in
+                        historyEntryCard(e, showCategory: group.category == nil)
                     }
                 }
                 .padding(.top, 4)
@@ -993,43 +988,21 @@ private struct ErrorHistoryView: View {
         return full
     }
 
-    private func groupedByDay(_ items: [ErrorHistoryEntry]) -> [(Int64, [ErrorHistoryEntry])] {
-        var order: [Int64] = []
-        var map: [Int64: [ErrorHistoryEntry]] = [:]
-        for it in items {
-            if map[it.day] == nil { order.append(it.day) }
-            map[it.day, default: []].append(it)
-        }
-        return order.map { ($0, map[$0] ?? []) }
-    }
-
-    private func groupedByCategory(_ items: [ErrorHistoryEntry]) -> [(String, [ErrorHistoryEntry])] {
-        var map: [String: [ErrorHistoryEntry]] = [:]
-        for it in items { map[it.category, default: []].append(it) }
-        return map.sorted { a, b in
-            if a.value.count != b.value.count { return a.value.count > b.value.count }
-            return a.key.localizedCompare(b.key) == .orderedAscending
-        }
-    }
-
-    private func resetDefaultExpansion() {
-        expandedGroups.removeAll()
-        guard let items = data?.items, !items.isEmpty else { return }
-        if groupBy == "day", let first = groupedByDay(items).first {
-            expandedGroups.insert("day-\(first.0)")
-        } else if let first = groupedByCategory(items).first {
-            expandedGroups.insert("cat-\(first.0)")
-        }
+    private func regroup() {
+        groups = HistoryGroup.groups(data?.items ?? [], byDay: groupBy == "day")
+        expandedGroups = groups.first.map { [$0.id] } ?? []
     }
 
     private func load() async {
         loading = true
         error = nil
         do {
-            let res: ErrorHistoryResponse = try await app.api.get("/api/errors/history?days=\(days)&source=\(source)")
+            let res: ErrorHistoryResponse = try await app.api.get(historyPath)
+            guard !Task.isCancelled else { return }
             data = res
-            resetDefaultExpansion()
+            regroup()
         } catch {
+            guard !Task.isCancelled else { return }
             self.error = error
         }
         loading = false

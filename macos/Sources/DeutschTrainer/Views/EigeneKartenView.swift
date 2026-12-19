@@ -1,8 +1,37 @@
 import SwiftUI
 
+struct VocabIndex {
+    private let rows: [(card: VocabCard, text: String)]
+    let activeCount: Int
+    var archivedCount: Int { rows.count - activeCount }
+    var isEmpty: Bool { rows.isEmpty }
+
+    init(_ cards: [VocabCard]) {
+        activeCount = cards.count { $0.archived != true }
+        rows = cards.map { card in
+            (card, "\(card.de) \(card.en) \(card.satz) \(card.hinweis)".lowercased())
+        }
+    }
+
+    func matching(_ search: String) -> (active: [VocabCard], archived: [VocabCard]) {
+        let query = search.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        var active: [VocabCard] = []
+        var archived: [VocabCard] = []
+        for (card, text) in rows where query.isEmpty || text.contains(query) {
+            if card.archived == true {
+                archived.append(card)
+            } else {
+                active.append(card)
+            }
+        }
+        return (active, archived)
+    }
+}
+
 struct EigeneKartenView: View {
     @EnvironmentObject var app: AppModel
-    @State private var allCards: [VocabCard] = []
+    @State private var cards = VocabIndex([])
+    @State private var visible: (active: [VocabCard], archived: [VocabCard]) = ([], [])
     @State private var loading = true
     @State private var error: Error?
     @State private var search = ""
@@ -27,20 +56,11 @@ struct EigeneKartenView: View {
     // Delete confirmation
     @State private var deleteCandidate: VocabCard?
 
-    private var activeCards: [VocabCard] { allCards.filter { $0.archived != true } }
-    private var archivedCards: [VocabCard] { allCards.filter { $0.archived == true } }
-
-    private func matches(_ v: VocabCard) -> Bool {
-        let q = search.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !q.isEmpty else { return true }
-        return "\(v.de) \(v.en) \(v.satz) \(v.hinweis)".lowercased().contains(q)
-    }
-
     var body: some View {
         PageContainer { width in
-            let sub = "\(activeCards.count) aktiv\(archivedCards.isEmpty ? "" : " · \(archivedCards.count) sicher gelernt")"
+            let sub = "\(cards.activeCount) aktiv\(cards.archivedCount == 0 ? "" : " · \(cards.archivedCount) sicher gelernt")"
             PageHeader("Eigene Karten", subtitle: loading ? "" : sub) {
-                if !activeCards.isEmpty {
+                if cards.activeCount > 0 {
                     Button("Üben") {
                         app.navigate(to: .ueben(filter: .formen, formSet: "wortschatz"))
                     }
@@ -48,9 +68,9 @@ struct EigeneKartenView: View {
                 }
             }
 
-            if loading && allCards.isEmpty {
+            if loading && cards.isEmpty {
                 LoadingView("Lade Karten …")
-            } else if let error, allCards.isEmpty {
+            } else if let error, cards.isEmpty {
                 ErrorBanner(error)
             } else {
                 if width >= 820 {
@@ -66,12 +86,7 @@ struct EigeneKartenView: View {
                 }
             }
         }
-        .onAppear {
-            if allCards.isEmpty, let cached = app.cachedVocab {
-                allCards = cached
-                loading = false
-            }
-        }
+        .onChange(of: search) { _, value in visible = cards.matching(value) }
         .task { await load() }
         .alert("Karte löschen?", isPresented: Binding(get: { deleteCandidate != nil }, set: { if !$0 { deleteCandidate = nil } })) {
             Button("Abbrechen", role: .cancel) { deleteCandidate = nil }
@@ -85,28 +100,25 @@ struct EigeneKartenView: View {
     }
 
     private var cardsListPanel: some View {
-        let visActive = activeCards.filter(matches)
-        let visArchived = archivedCards.filter(matches)
-
-        return PanelCard {
+        PanelCard {
             HStack {
                 Text("Karten").font(Theme.Typography.panelTitle).foregroundStyle(Theme.text)
                 Spacer()
-                if !allCards.isEmpty {
+                if !cards.isEmpty {
                     TextField("Suchen …", text: $search)
                         .textFieldStyle(AppTextFieldStyle(compact: true))
                         .frame(width: 215)
                 }
             }
 
-            if visActive.isEmpty {
-                Text(activeCards.isEmpty ? "Noch keine Karten." : "Keine Treffer.")
+            if visible.active.isEmpty {
+                Text(cards.activeCount == 0 ? "Noch keine Karten." : "Keine Treffer.")
                     .font(.system(size: 14))
                     .foregroundStyle(Theme.muted)
             } else {
                 LazyVStack(spacing: 0) {
-                    ForEach(Array(visActive.enumerated()), id: \.element.id) { idx, card in
-                        if idx > 0 { Divider().overlay(Theme.border) }
+                    ForEach(visible.active) { card in
+                        if card.id != visible.active.first?.id { Divider().overlay(Theme.border) }
                         if editingID == card.id {
                             VStack(alignment: .leading, spacing: 10) {
                                 VocabFormFields(en: $editEn, de: $editDe, satz: $editSatz, ans: $editAns, note: $editNote, showPlaceholders: false)
@@ -156,12 +168,12 @@ struct EigeneKartenView: View {
                 }
             }
 
-            if !visArchived.isEmpty {
+            if !visible.archived.isEmpty {
                 Divider().overlay(Theme.border).padding(.top, 4)
-                SimpleDisclosure("Sicher gelernt (\(visArchived.count))") {
+                SimpleDisclosure("Sicher gelernt (\(visible.archived.count))") {
                     VStack(spacing: 0) {
-                        ForEach(Array(visArchived.enumerated()), id: \.element.id) { idx, card in
-                            if idx > 0 { Divider().overlay(Theme.border) }
+                        ForEach(visible.archived) { card in
+                            if card.id != visible.archived.first?.id { Divider().overlay(Theme.border) }
                             HStack(alignment: .center, spacing: 12) {
                                 Text(card.en.isEmpty ? "–" : card.en)
                                     .font(.system(size: 14))
@@ -207,15 +219,21 @@ struct EigeneKartenView: View {
         }
     }
 
+    private func showCards(_ list: [VocabCard]) {
+        cards = VocabIndex(list)
+        visible = cards.matching(search)
+    }
+
     private func load() async {
-        if allCards.isEmpty, let cached = app.cachedVocab {
-            allCards = cached
+        if cards.isEmpty, let cached = app.cachedVocab {
+            showCards(cached)
         }
-        loading = allCards.isEmpty
+        loading = cards.isEmpty
         error = nil
         do {
             let res: VocabListResponse = try await app.api.get("/api/vocab")
-            allCards = res.vocab
+            guard !Task.isCancelled else { return }
+            showCards(res.vocab)
             app.cachedVocab = res.vocab
             app.setSavedVocab(res.vocab)
         } catch {

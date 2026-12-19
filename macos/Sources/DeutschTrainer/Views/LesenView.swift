@@ -2,12 +2,11 @@ import SwiftUI
 import AppKit
 
 struct LesenView: View {
-    @EnvironmentObject var app: AppModel
     let readingID: Int64?
 
     var body: some View {
         if let id = readingID {
-            ReadingDetailView(readingID: id)
+            ReadingDetailView(readingID: id).id(id)
         } else {
             ReadingIndexView()
         }
@@ -16,9 +15,7 @@ struct LesenView: View {
 
 // MARK: - Lesen Index (Articles + Saved Readings + Paste)
 
-private struct ReadingIndexView: View {
-    @EnvironmentObject var app: AppModel
-
+struct ArticleFeed {
     struct FlatArticle: Identifiable {
         let id: String
         let sourceID: String
@@ -29,13 +26,37 @@ private struct ReadingIndexView: View {
         let teaser: String
     }
 
+    let hasSources: Bool
+    let items: [FlatArticle]
+
+    init(_ sources: [ArticleSourceFeed]) {
+        hasSources = !sources.isEmpty
+        items = sources.flatMap { src in
+            src.items.map { item in
+                FlatArticle(
+                    id: "\(src.id)|\(item.link)",
+                    sourceID: src.id,
+                    sourceName: src.name,
+                    title: item.title,
+                    link: item.link,
+                    date: item.date ?? 0,
+                    teaser: item.teaser ?? ""
+                )
+            }
+        }.sorted { $0.date > $1.date }
+    }
+}
+
+private struct ReadingIndexView: View {
+    @EnvironmentObject var app: AppModel
+
     @State private var readings: [ReadingSummary] = []
-    @State private var sources: [ArticleSourceFeed]?
+    @State private var feed: ArticleFeed?
     @State private var loadingArticles = false
     @State private var refreshingArticles = false
     @State private var articlesError: Error?
     @State private var importingLink: String?
-    @State private var pollTask: Task<Void, Never>?
+    @State private var refreshID = 0
 
     @State private var pasteTitle = ""
     @State private var pasteText = ""
@@ -64,12 +85,8 @@ private struct ReadingIndexView: View {
                 }
             }
         }
-        .task {
-            async let rTask: Void = loadReadings()
-            async let aTask: Void = loadArticles(forceRefresh: false, pollLeft: 4)
-            _ = await (rTask, aTask)
-        }
-        .onDisappear { pollTask?.cancel() }
+        .task { await loadReadings() }
+        .task(id: refreshID) { await loadArticles(forceRefresh: refreshID > 0) }
         .alert("Text löschen?", isPresented: Binding(get: { deleteTarget != nil }, set: { if !$0 { deleteTarget = nil } })) {
             Button("Abbrechen", role: .cancel) { deleteTarget = nil }
             Button("Löschen", role: .destructive) {
@@ -80,43 +97,31 @@ private struct ReadingIndexView: View {
     }
 
     private var articlesPanel: some View {
-        let flatItems: [FlatArticle] = (sources ?? []).flatMap { src in
-            src.items.map { item in
-                FlatArticle(
-                    id: "\(src.id)|\(item.link)",
-                    sourceID: src.id,
-                    sourceName: src.name,
-                    title: item.title,
-                    link: item.link,
-                    date: item.date ?? 0,
-                    teaser: item.teaser ?? ""
-                )
-            }
-        }.sorted { $0.date > $1.date }
+        let flatItems = feed?.items ?? []
 
         return PanelCard {
             HStack {
                 Text("Neue Artikel").font(Theme.Typography.panelTitle).foregroundStyle(Theme.text)
                 Spacer()
                 Button(refreshingArticles ? "Aktualisiert …" : "Aktualisieren") {
-                    Task { await loadArticles(forceRefresh: true, pollLeft: 4) }
+                    refreshID += 1
                 }
                 .buttonStyle(AppGhostButtonStyle(compact: true))
                 .disabled(refreshingArticles || loadingArticles)
             }
 
-            if loadingArticles && sources == nil {
+            if loadingArticles && feed == nil {
                 LoadingView("Lade Artikel …")
             } else if let articlesError {
                 ErrorBanner(articlesError)
             } else if flatItems.isEmpty {
-                Text((sources?.isEmpty ?? true) ? "Keine Quellen gewählt (Einstellungen → Lernen)." : "Gerade keine Artikel erreichbar.")
+                Text(feed?.hasSources != true ? "Keine Quellen gewählt (Einstellungen → Lernen)." : "Gerade keine Artikel erreichbar.")
                     .font(.system(size: 14))
                     .foregroundStyle(Theme.muted)
             } else {
                 LazyVStack(spacing: 0) {
-                    ForEach(Array(flatItems.enumerated()), id: \.element.id) { idx, a in
-                        if idx > 0 { Divider().overlay(Theme.border) }
+                    ForEach(flatItems) { a in
+                        if a.id != flatItems.first?.id { Divider().overlay(Theme.border) }
                         let isBusy = importingLink == a.link
                         VStack(alignment: .leading, spacing: 3) {
                             HStack(alignment: .firstTextBaseline, spacing: 6) {
@@ -214,45 +219,43 @@ private struct ReadingIndexView: View {
         }
     }
 
-    private func loadArticles(forceRefresh: Bool, pollLeft: Int) async {
-        pollTask?.cancel()
+    private func loadArticles(forceRefresh: Bool) async {
         if !forceRefresh, app.articlesCacheDay == Self.todayKey, let cached = app.articlesCache {
-            sources = cached
-            refreshingArticles = false
-            loadingArticles = false
+            feed = cached
             return
         }
-        if forceRefresh {
-            app.invalidateArticlesCache()
-            sources = nil
-        }
-        loadingArticles = sources == nil
+        if forceRefresh { app.invalidateArticlesCache() }
+        loadingArticles = feed == nil
         refreshingArticles = forceRefresh
         articlesError = nil
-        do {
-            let res: ArticlesResponse = try await app.api.get(forceRefresh ? "/api/articles?refresh=true" : "/api/articles")
-            sources = res.sources
-            let isRefreshing = res.refreshing ?? false
-            refreshingArticles = isRefreshing && pollLeft > 0
-            if !isRefreshing && (res.sources.isEmpty || res.sources.contains(where: { !$0.items.isEmpty })) {
-                app.articlesCacheDay = Self.todayKey
-                app.articlesCache = res.sources
-            }
-            if isRefreshing && pollLeft > 0 {
-                pollTask = Task {
-                    try? await Task.sleep(nanoseconds: 4_000_000_000)
-                    guard !Task.isCancelled else { return }
-                    await loadArticles(forceRefresh: false, pollLeft: pollLeft - 1)
-                }
-            }
-        } catch {
-            articlesError = error
+        defer {
+            loadingArticles = false
             refreshingArticles = false
         }
-        loadingArticles = false
+        do {
+            for attempt in 0...4 {
+                if attempt > 0 { try await Task.sleep(for: .seconds(4)) }
+                let path = forceRefresh && attempt == 0 ? "/api/articles?refresh=true" : "/api/articles"
+                let res: ArticlesResponse = try await app.api.get(path)
+                try Task.checkCancellation()
+                let updated = ArticleFeed(res.sources)
+                feed = updated
+                loadingArticles = false
+                guard res.refreshing == true else {
+                    if !updated.hasSources || !updated.items.isEmpty {
+                        app.articlesCacheDay = Self.todayKey
+                        app.articlesCache = updated
+                    }
+                    return
+                }
+                refreshingArticles = true
+            }
+        } catch {
+            if !Task.isCancelled { articlesError = error }
+        }
     }
 
-    private func importArticle(_ a: FlatArticle) {
+    private func importArticle(_ a: ArticleFeed.FlatArticle) {
         importingLink = a.link
         Task {
             do {
@@ -305,11 +308,11 @@ private struct ReadingDetailView: View {
         var error: Error?
     }
 
-    @State private var reading: ReadingDetailResponse?
+    @State private var article: ReadingArticle?
     @State private var loading = true
     @State private var error: Error?
 
-    @State private var prep: ReadingPrep?
+    private var prep: ReadingPrep? { article?.reading.prep }
     @State private var preparing = false
     @State private var prepError: Error?
     @State private var activeGlossIndex: Int?
@@ -326,53 +329,9 @@ private struct ReadingDetailView: View {
 
     private var reactDraftKey: String { "lesen-reaktion-\(readingID)" }
 
-    private var allParagraphs: [String] {
-        guard let r = reading else { return [] }
-        if let p = r.paragraphs, !p.isEmpty { return p }
-        return r.text.components(separatedBy: "\n\n")
-            .map { TextUtilities.normalizeWhitespace($0) }
-            .filter { !$0.isEmpty }
-    }
-
-    private var keptParagraphs: [String] {
-        let dropped = Set(prep?.drop_paragraphs ?? [])
-        return allParagraphs.enumerated().compactMap { dropped.contains($0.offset) ? nil : $0.element }
-    }
-
-    private var readingMinutes: Int {
-        let words = keptParagraphs.reduce(0) { $0 + TextUtilities.wordCount($1) }
-        return max(1, Int((Double(words) / 200.0).rounded()))
-    }
-
-    private var matchedGlossIndices: [Int] {
-        let glosses = prep?.glosses ?? []
-        let kept = keptParagraphs
-        var found: [Int] = []
-        var takenRanges: [Int: [Range<String.Index>]] = [:]
-        for (i, g) in glosses.enumerated() {
-            let candidates = [g.stelle, g.de].compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
-            var matched = false
-            for cand in candidates {
-                for (pi, para) in kept.enumerated() {
-                    if let range = TextUtilities.findPhraseRange(in: para, phrase: cand) {
-                        let overlaps = (takenRanges[pi] ?? []).contains { $0.overlaps(range) }
-                        if !overlaps {
-                            takenRanges[pi, default: []].append(range)
-                            found.append(i)
-                            matched = true
-                            break
-                        }
-                    }
-                }
-                if matched { break }
-            }
-        }
-        return found
-    }
-
     var body: some View {
         PageContainer { width in
-            PageHeader("Lesen", subtitle: reading != nil ? "\(readingMinutes) Min. Lesezeit" : "") {
+            PageHeader("Lesen", subtitle: article.map { "\($0.minutes) Min. Lesezeit" } ?? "") {
                 HStack(spacing: 4) {
                     Button("A−") { adjustFontSize(-1.5) }
                         .buttonStyle(AppGhostButtonStyle(compact: true, tint: Theme.text))
@@ -388,16 +347,16 @@ private struct ReadingDetailView: View {
                 LoadingView("Lade Text …")
             } else if let error {
                 ErrorBanner(error)
-            } else if let r = reading {
+            } else if let article {
                 if width >= 960 {
                     HStack(alignment: .top, spacing: 18) {
-                        mainColumn(r).frame(maxWidth: .infinity)
+                        mainColumn(article).frame(maxWidth: .infinity)
                         sideColumn.frame(width: 320)
                     }
                 } else {
                     VStack(alignment: .leading, spacing: 16) {
                         if lookup != nil { lookupCard }
-                        mainColumn(r)
+                        mainColumn(article)
                         phrasesCard
                     }
                 }
@@ -409,8 +368,7 @@ private struct ReadingDetailView: View {
             reactionText = app.savedString(reactDraftKey)
             app.keyHandler = { event in
                 if event.keyCode == 53 && lookup != nil { // Escape
-                    lookup = nil
-                    activeGlossIndex = nil
+                    closeLookup()
                     return true
                 }
                 return false
@@ -419,11 +377,11 @@ private struct ReadingDetailView: View {
         .task(id: readingID) { await load() }
     }
 
-    private func mainColumn(_ r: ReadingDetailResponse) -> some View {
+    private func mainColumn(_ article: ReadingArticle) -> some View {
         VStack(alignment: .leading, spacing: 16) {
             PanelCard {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(r.title)
+                    Text(article.reading.title)
                         .font(.custom("Iowan Old Style", size: fontSize * 1.48))
                         .fontWeight(.bold)
                         .textSelection(.enabled)
@@ -433,8 +391,7 @@ private struct ReadingDetailView: View {
                         .padding(.bottom, 12)
 
                     ReadingArticleTextView(
-                        paragraphs: keptParagraphs,
-                        glosses: prep?.glosses ?? [],
+                        article: article,
                         activeGlossIndex: activeGlossIndex,
                         fontSize: fontSize,
                         onGlossTap: { idx in showPreparedGloss(idx) },
@@ -469,8 +426,7 @@ private struct ReadingDetailView: View {
                     }
                     Spacer()
                     Button("Schließen") {
-                        lookup = nil
-                        activeGlossIndex = nil
+                        closeLookup()
                     }
                     .buttonStyle(AppGhostButtonStyle(compact: true, tint: Theme.muted))
                 }
@@ -495,7 +451,7 @@ private struct ReadingDetailView: View {
                 HStack(spacing: 4) {
                     Text("Wendungen").font(Theme.Typography.panelTitle).foregroundStyle(Theme.text)
                     if prep != nil {
-                        Text("· \(matchedGlossIndices.count)")
+                        Text("· \(article?.marks.count ?? 0)")
                             .font(.system(size: 13.5))
                             .foregroundStyle(Theme.muted)
                     }
@@ -512,13 +468,14 @@ private struct ReadingDetailView: View {
             } else if let prepError {
                 ErrorBanner(prepError)
             } else if let glosses = prep?.glosses {
-                let shown = matchedGlossIndices
+                let shown = article?.marks ?? []
                 if shown.isEmpty {
                     Text("Keine im Text gefunden.").font(.system(size: 14)).foregroundStyle(Theme.muted)
                 } else {
                     VStack(spacing: 0) {
-                        ForEach(Array(shown.enumerated()), id: \.element) { pos, idx in
-                            if pos > 0 { Divider().overlay(Theme.border) }
+                        ForEach(shown, id: \.index) { mark in
+                            let idx = mark.index
+                            if idx != shown.first?.index { Divider().overlay(Theme.border) }
                             let g = glosses[idx]
                             VStack(alignment: .leading, spacing: 2) {
                                 Button {
@@ -632,8 +589,8 @@ private struct ReadingDetailView: View {
         error = nil
         do {
             let r: ReadingDetailResponse = try await app.api.get("/api/read/\(readingID)")
-            reading = r
-            prep = r.prep
+            guard !Task.isCancelled else { return }
+            article = ReadingArticle(r)
             savedReaction = r.reaction
             showReactionForm = false
         } catch {
@@ -647,8 +604,15 @@ private struct ReadingDetailView: View {
         UserDefaults.standard.set(Double(fontSize), forKey: "lesen-schrift-pt")
     }
 
+    private func closeLookup() {
+        lookupSeq += 1
+        lookup = nil
+        activeGlossIndex = nil
+    }
+
     private func showPreparedGloss(_ idx: Int) {
         guard let glosses = prep?.glosses, idx < glosses.count else { return }
+        lookupSeq += 1
         activeGlossIndex = idx
         let g = glosses[idx]
         lookup = LookupState(title: g.de, loading: false, gloss: g, error: nil)
@@ -678,12 +642,14 @@ private struct ReadingDetailView: View {
     }
 
     private func runPrepare() {
+        guard var reading = article?.reading else { return }
         preparing = true
         prepError = nil
         Task {
             do {
                 let res: ReadingPrepareResponse = try await app.api.post("/api/read/\(readingID)/prepare")
-                prep = res.prep
+                reading.prep = res.prep
+                article = ReadingArticle(reading)
             } catch {
                 prepError = error
             }
@@ -727,8 +693,7 @@ private struct ReadingDetailView: View {
 // MARK: - Native AppKit Serif Reading View (Gloss Links + Double-Click & Multi-Word Selection Lookup)
 
 private struct ReadingArticleTextView: NSViewRepresentable {
-    let paragraphs: [String]
-    let glosses: [GlossItem]
+    let article: ReadingArticle
     let activeGlossIndex: Int?
     let fontSize: CGFloat
     let onGlossTap: (Int) -> Void
@@ -755,13 +720,27 @@ private struct ReadingArticleTextView: NSViewRepresentable {
         tv.selectedTextAttributes = [
             .backgroundColor: Theme.nsAccentSoft
         ]
-        applyContent(to: tv, context: context)
+        applyContent(to: tv)
         return tv
     }
 
     func updateNSView(_ tv: InteractiveArticleNSTextView, context: Context) {
+        let previous = context.coordinator.parent
         context.coordinator.parent = self
-        applyContent(to: tv, context: context)
+        if previous.article !== article || previous.fontSize != fontSize {
+            applyContent(to: tv)
+        } else if previous.activeGlossIndex != activeGlossIndex, let storage = tv.textStorage {
+            storage.beginEditing()
+            for mark in article.marks where mark.index == previous.activeGlossIndex || mark.index == activeGlossIndex {
+                if mark.index == activeGlossIndex {
+                    storage.addAttributes([.underlineColor: Theme.nsAccent, .backgroundColor: Theme.nsAccentSoft], range: mark.range)
+                } else {
+                    storage.addAttribute(.underlineColor, value: Theme.nsMuted, range: mark.range)
+                    storage.removeAttribute(.backgroundColor, range: mark.range)
+                }
+            }
+            storage.endEditing()
+        }
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: InteractiveArticleNSTextView, context: Context) -> CGSize? {
@@ -775,11 +754,7 @@ private struct ReadingArticleTextView: NSViewRepresentable {
         return CGSize(width: width, height: ceil(used.height) + 8)
     }
 
-    private func applyContent(to tv: InteractiveArticleNSTextView, context: Context) {
-        let fingerprint = "\(paragraphs.count)|\(paragraphs.first?.prefix(20) ?? "")|\(glosses.count)|\(activeGlossIndex ?? -1)|\(fontSize)"
-        guard context.coordinator.lastFingerprint != fingerprint else { return }
-        context.coordinator.lastFingerprint = fingerprint
-
+    private func applyContent(to tv: InteractiveArticleNSTextView) {
         let serifFont = NSFont(name: "Iowan Old Style", size: fontSize)
             ?? NSFont(name: "Charter", size: fontSize)
             ?? NSFont(name: "Georgia", size: fontSize)
@@ -790,67 +765,28 @@ private struct ReadingArticleTextView: NSViewRepresentable {
         pStyle.paragraphSpacing = fontSize * 0.95
         pStyle.hyphenationFactor = 0.85
 
-        // Find first non-overlapping word-boundary match for each gloss
-        var marksPerPara: [Int: [(NSRange, Int)]] = [:]
-        for (gi, g) in glosses.enumerated() {
-            let candidates = [g.stelle, g.de].compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
-            var placed = false
-            for cand in candidates {
-                for (pi, para) in paragraphs.enumerated() {
-                    if let r = TextUtilities.findPhraseRange(in: para, phrase: cand) {
-                        let nsRange = NSRange(r, in: para)
-                        let overlaps = (marksPerPara[pi] ?? []).contains { NSIntersectionRange($0.0, nsRange).length > 0 }
-                        if !overlaps {
-                            marksPerPara[pi, default: []].append((nsRange, gi))
-                            placed = true
-                            break
-                        }
-                    }
-                }
-                if placed { break }
+        let attr = NSMutableAttributedString(
+            string: article.paragraphs.map(\.text).joined(separator: "\n"),
+            attributes: [.font: serifFont, .foregroundColor: NSColor.labelColor, .paragraphStyle: pStyle]
+        )
+        for (index, range) in article.marks {
+            attr.addAttributes([
+                .link: URL(string: "deutschgloss://\(index)")!,
+                .underlineStyle: NSUnderlineStyle.single.rawValue | NSUnderlineStyle.patternDot.rawValue,
+                .underlineColor: activeGlossIndex == index ? Theme.nsAccent : Theme.nsMuted,
+                .foregroundColor: Theme.nsText
+            ], range: range)
+            if activeGlossIndex == index {
+                attr.addAttribute(.backgroundColor, value: Theme.nsAccentSoft, range: range)
             }
         }
 
-        let attr = NSMutableAttributedString()
-        var paraRanges: [(NSRange, String)] = []
-
-        for (pi, para) in paragraphs.enumerated() {
-            let start = attr.length
-            let paraAttr = NSMutableAttributedString(string: para, attributes: [
-                .font: serifFont,
-                .foregroundColor: NSColor.labelColor,
-                .paragraphStyle: pStyle
-            ])
-            for (r, gi) in marksPerPara[pi] ?? [] {
-                let isCurrent = activeGlossIndex == gi
-                var attrs: [NSAttributedString.Key: Any] = [
-                    .link: URL(string: "deutschgloss://\(gi)")!,
-                    .underlineStyle: NSUnderlineStyle.single.rawValue | NSUnderlineStyle.patternDot.rawValue,
-                    .underlineColor: isCurrent ? Theme.nsAccent : Theme.nsMuted,
-                    .foregroundColor: Theme.nsText
-                ]
-                if isCurrent {
-                    attrs[.backgroundColor] = Theme.nsAccentSoft
-                }
-                paraAttr.addAttributes(attrs, range: r)
-            }
-            attr.append(paraAttr)
-            let range = NSRange(location: start, length: paraAttr.length)
-            paraRanges.append((range, para))
-            if pi < paragraphs.count - 1 {
-                attr.append(NSAttributedString(string: "\n", attributes: [.font: serifFont, .paragraphStyle: pStyle]))
-            }
-        }
-
-        context.coordinator.paragraphRanges = paraRanges
         tv.textStorage?.setAttributedString(attr)
         tv.invalidateIntrinsicContentSize()
     }
 
     final class Coordinator: NSObject, NSTextViewDelegate {
         var parent: ReadingArticleTextView
-        var lastFingerprint = ""
-        var paragraphRanges: [(NSRange, String)] = []
 
         init(_ parent: ReadingArticleTextView) { self.parent = parent }
 
@@ -863,12 +799,9 @@ private struct ReadingArticleTextView: NSViewRepresentable {
         }
 
         func paragraph(at charIndex: Int) -> String {
-            for (r, text) in paragraphRanges {
-                if charIndex >= r.location && charIndex <= r.location + r.length {
-                    return text
-                }
-            }
-            return parent.paragraphs.joined(separator: "\n\n")
+            let paragraphs = parent.article.paragraphs
+            return paragraphs.first { charIndex <= NSMaxRange($0.range) }?.text
+                ?? paragraphs.map(\.text).joined(separator: "\n\n")
         }
     }
 

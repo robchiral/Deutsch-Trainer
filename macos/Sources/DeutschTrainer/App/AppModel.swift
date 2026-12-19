@@ -199,7 +199,7 @@ final class AppModel: ObservableObject {
     var formsEvery: Int = 6
     var speechRate: Double = 1.0
     var articlesCacheDay: String?
-    var articlesCache: [ArticleSourceFeed]?
+    var articlesCache: ArticleFeed?
     var cachedStats: StatsResponse?
     var cachedLevel: LevelResponse?
     var cachedCurriculum: [CurriculumItem]?
