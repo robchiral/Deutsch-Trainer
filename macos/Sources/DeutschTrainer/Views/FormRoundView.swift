@@ -81,11 +81,6 @@ struct FormRoundView: View {
             }
         }
         .onAppear { prepareCurrent() }
-        .onChange(of: index) { _, _ in prepareCurrent() }
-        .onChange(of: items.map(\.id)) { _, _ in
-            index = 0
-            prepareCurrent()
-        }
         .onChange(of: fieldFocus) { _, v in
             if v != nil && collapseFieldSelection {
                 collapseFieldSelection = false
@@ -492,6 +487,7 @@ struct FormRoundView: View {
             onDone()
         } else {
             index += 1
+            prepareCurrent()
         }
     }
 }

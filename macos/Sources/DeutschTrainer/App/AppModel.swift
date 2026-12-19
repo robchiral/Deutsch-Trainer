@@ -196,8 +196,6 @@ final class AppModel: ObservableObject {
     @Published var chatgptRefreshToken = UUID()
 
     // Non-reactive settings mirror and lightweight stale-while-revalidate view caches.
-    var formsEvery: Int = 6
-    var speechRate: Double = 1.0
     var articlesCacheDay: String?
     var articlesCache: ArticleFeed?
     var cachedStats: StatsResponse?
@@ -207,8 +205,6 @@ final class AppModel: ObservableObject {
     var cachedVocab: [VocabCard]?
     var cachedErrorOverview: ErrorPracticeOverviewResponse?
     var cachedStubborn: StubbornOverviewResponse?
-
-    var badges: BadgesResponse? { badgeStore.badges }
 
     // Navigation history for ⌘[ / ⌘]
     private var backStack: [AppRoute] = []
@@ -361,15 +357,11 @@ final class AppModel: ObservableObject {
 
     func loadSettingsMirror() async {
         if let res: SettingsResponse = try? await api.get("/api/settings") {
-            formsEvery = res.settings.forms_every
-            speechRate = res.settings.speech_rate
-            speaker.speechRate = res.settings.speech_rate
+            applySettings(res.settings)
         }
     }
 
     func applySettings(_ s: AppSettings) {
-        formsEvery = s.forms_every
-        speechRate = s.speech_rate
         speaker.speechRate = s.speech_rate
     }
 

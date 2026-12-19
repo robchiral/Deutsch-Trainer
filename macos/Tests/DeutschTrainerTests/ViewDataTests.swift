@@ -68,3 +68,21 @@ import Testing
     #expect(days.first?.items.map(\.source_id) == [1, 3])
     #expect(HistoryGroup.groups(entries, byDay: false).map(\.title) == ["C", "A", "B"])
 }
+
+@Test func practiceLinesWrapWhenGapGrows() {
+    let flow = FlowLayout(spacing: 5, lineSpacing: 12)
+    let word = CGSize(width: 40, height: 20)
+    let gap = CGSize(width: 95, height: 30)
+    let wideGap = CGSize(width: 110, height: 30)
+    #expect(flow.layout([word, gap, word], width: 185) == CGSize(width: 185, height: 30))
+    var lines: [Range<Int>] = []
+    var offsets: [CGFloat] = []
+    let wrapped = flow.layout([word, wideGap, word], width: 185) { indices, y, _ in
+        lines.append(indices)
+        offsets.append(y)
+    }
+    #expect(lines == [0..<2, 2..<3])
+    #expect(offsets == [0, 42])
+    #expect(wrapped == CGSize(width: 155, height: 62))
+    #expect(flow.layout([], width: 185) == .zero)
+}

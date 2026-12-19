@@ -353,6 +353,7 @@ mod smoke {
         let id = format!("wortschatz:{}", v["id"]);
         let next: serde_json::Value = http.get(format!("{base}/api/forms/next?set=wortschatz&n=3")).send().await.unwrap().json().await.unwrap();
         assert_eq!(next["items"][0]["id"], id.as_str());
+        assert_eq!(next["set_title"], "Eigene Karten");
         let res = post("/api/forms/answer", serde_json::json!({ "form_id": id, "answer": { "text": "darauf hinweisen" }, "ms": 3000 })).await.unwrap();
         assert!(res.status().is_success(), "answer: {}", res.status());
         let res: serde_json::Value = res.json().await.unwrap();
@@ -439,6 +440,29 @@ mod smoke {
         let conv = post("/api/talk", serde_json::json!({ "category": "frei", "cefr": "B2" })).await.unwrap().json::<serde_json::Value>().await.unwrap();
         let cid = conv["id"].as_i64().unwrap();
         assert!(http.delete(format!("{base}/api/talk/{cid}")).send().await.unwrap().status().is_success());
+
+        // Mixed practice makes the forms decision before serving early grammar follow-ups.
+        let drill = async |query: &str| {
+            http.get(format!("{base}/api/drill/next{query}")).send().await.unwrap().error_for_status().unwrap()
+                .json::<serde_json::Value>().await.unwrap()
+        };
+        let mut settings = db::get_settings(&state_db).unwrap();
+        settings.ai_in_practice = "off".into();
+        settings.forms_every = 2;
+        settings.new_forms_per_day = 10;
+        db::put_settings(&state_db, &settings).unwrap();
+        let grammar = drill("?since_forms=0").await;
+        let topic = grammar["card"]["id"].as_str().unwrap();
+        assert_eq!(drill("?since_forms=2").await["forms"]["items"].as_array().unwrap().len(), 5);
+        state_db.execute("UPDATE cards SET suspended = (item_id != ?1), state = 2, due = ?2", rusqlite::params![topic, now - 10]).unwrap();
+        // A due grammar review takes precedence over new forms even at the round boundary.
+        assert_eq!(drill("?since_forms=2").await["card"]["id"], topic);
+        state_db.execute("UPDATE cards SET due = ?1", [now + 600]).unwrap();
+        assert_eq!(drill("").await["early"], true);
+        assert_eq!(drill("?since_forms=0").await["forms"]["items"].as_array().unwrap().len(), 5);
+        state_db.execute("UPDATE cards SET suspended = 1", []).unwrap();
+        assert_eq!(drill("").await["done"], true);
+        assert_eq!(drill("?since_forms=0").await["forms"]["items"].as_array().unwrap().len(), 10);
 
         // Backup creation and restore (with iCloud disabled).
         let mut s = db::get_settings(&state_db).unwrap();

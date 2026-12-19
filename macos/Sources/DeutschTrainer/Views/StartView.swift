@@ -54,13 +54,6 @@ struct StartView: View {
                 }
             }
         }
-        .onAppear {
-            if stats == nil, let cached = app.cachedStats {
-                stats = cached
-                level = app.cachedLevel
-                loading = false
-            }
-        }
         .task { await load() }
     }
 
@@ -97,15 +90,19 @@ struct StartView: View {
             async let statsTask: StatsResponse = app.api.get("/api/stats")
             async let levelTask: LevelResponse? = try? await app.api.get("/api/level")
             let s = try await statsTask
-            let lv = await levelTask
+            guard !Task.isCancelled else { return }
             stats = s
-            level = lv
-            app.cachedLevel = lv
+            loading = false
             app.applyBadgesFromStats(s)
+            if let lv = await levelTask, !Task.isCancelled {
+                level = lv
+                app.cachedLevel = lv
+            }
         } catch {
+            guard !Task.isCancelled else { return }
             self.error = error
+            loading = false
         }
-        loading = false
     }
 
     // MARK: - Today Card

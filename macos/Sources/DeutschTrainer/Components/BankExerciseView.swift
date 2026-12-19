@@ -96,12 +96,16 @@ struct BankExerciseView<ExtraActions: View>: View {
         .onAppear { resetForExercise() }
         .onChange(of: exercise.id) { _, _ in resetForExercise() }
         .onChange(of: isLocked) { _, locked in
-            if locked { app.keyHandler = nil }
+            if !locked { installKeyboardShortcuts() }
         }
     }
 
-    private func elapsedMs() -> Int {
-        Int((Date().timeIntervalSince(startedAt) * 1000).rounded())
+    private func submit(_ response: [String: Any]) {
+        guard !isLocked else { return }
+        // Relinquish shortcuts before grading. A fast response can install the
+        // rating keys before SwiftUI delivers the change to isLocked.
+        app.keyHandler = nil
+        onSubmit(response, Int((Date().timeIntervalSince(startedAt) * 1000).rounded()))
     }
 
     private func resetForExercise() {
@@ -156,7 +160,7 @@ struct BankExerciseView<ExtraActions: View>: View {
                 guard mods.isEmpty, let ch = event.charactersIgnoringModifiers, ch.count == 1,
                       let n = Int(ch), let opts = exercise.options, n >= 1 && n <= opts.count else { return false }
                 chosenOption = opts[n - 1]
-                onSubmit(["choice": opts[n - 1]], elapsedMs())
+                submit(["choice": opts[n - 1]])
                 return true
             }
         case "satzbau":
@@ -173,7 +177,7 @@ struct BankExerciseView<ExtraActions: View>: View {
                 }
                 if event.keyCode == 36 || event.keyCode == 76 { // Return
                     if pool.isEmpty {
-                        onSubmit(["order": built + pool], elapsedMs())
+                        submit(["order": built + pool])
                         return true
                     }
                     return false
@@ -191,7 +195,7 @@ struct BankExerciseView<ExtraActions: View>: View {
                 guard !isLocked, !AppModel.isEditingText() else { return false }
                 let mods = event.modifierFlags.intersection([.command, .control, .option])
                 if mods.isEmpty && (event.keyCode == 36 || event.keyCode == 76) {
-                    onSubmit(["commas": Array(commas).sorted()], elapsedMs())
+                    submit(["commas": Array(commas).sorted()])
                     return true
                 }
                 return false
@@ -301,7 +305,7 @@ struct BankExerciseView<ExtraActions: View>: View {
 
     private func submitLuecke() {
         guard !isLocked, !gaps.allSatisfy({ $0.trimmingCharacters(in: .whitespaces).isEmpty }) else { return }
-        onSubmit(["gaps": gaps], elapsedMs())
+        submit(["gaps": gaps])
     }
 
     // MARK: - 2. Auswahl
@@ -328,7 +332,7 @@ struct BankExerciseView<ExtraActions: View>: View {
                 ) {
                     guard !isLocked else { return }
                     chosenOption = opt
-                    onSubmit(["choice": opt], elapsedMs())
+                    submit(["choice": opt])
                 }
             }
         }
@@ -390,7 +394,7 @@ struct BankExerciseView<ExtraActions: View>: View {
                     .foregroundStyle(Theme.muted)
                 HStack(spacing: 10) {
                     Button("Prüfen ↵") {
-                        onSubmit(["order": built + pool], elapsedMs())
+                        submit(["order": built + pool])
                     }
                     .buttonStyle(AppPrimaryButtonStyle())
                     extraActions()
@@ -496,7 +500,7 @@ struct BankExerciseView<ExtraActions: View>: View {
                         .disabled(fehlerStart == nil)
                     if exercise.no_error != false {
                         Button("Kein Fehler") {
-                            onSubmit([:], elapsedMs())
+                            submit([:])
                         }
                         .buttonStyle(AppSecondaryButtonStyle())
                     }
@@ -525,7 +529,7 @@ struct BankExerciseView<ExtraActions: View>: View {
 
     private func submitFehler() {
         guard !isLocked, let s = fehlerStart, let e = fehlerEnd else { return }
-        onSubmit(["start": s, "end": e, "fix": fehlerFix], elapsedMs())
+        submit(["start": s, "end": e, "fix": fehlerFix])
     }
 
     // MARK: - 5. Komma
@@ -549,7 +553,7 @@ struct BankExerciseView<ExtraActions: View>: View {
             if !isLocked {
                 HStack(spacing: 10) {
                     Button("Prüfen ↵") {
-                        onSubmit(["commas": Array(commas).sorted()], elapsedMs())
+                        submit(["commas": Array(commas).sorted()])
                     }
                     .buttonStyle(AppPrimaryButtonStyle())
                     extraActions()
@@ -597,7 +601,7 @@ struct BankExerciseView<ExtraActions: View>: View {
 
     private func submitUmformen() {
         guard !isLocked, !rewriteText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        onSubmit(["text": rewriteText], elapsedMs())
+        submit(["text": rewriteText])
     }
 }
 

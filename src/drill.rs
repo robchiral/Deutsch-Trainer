@@ -16,7 +16,7 @@ use crate::curriculum::{Curriculum, Item};
 use crate::db::{self, Card, Settings};
 use crate::error_practice::{self as ep, RawExercise};
 use crate::prompts::{self, DrillFeedback, GeneratedExercise, Miss};
-use crate::{Shared, fsrs, util};
+use crate::{Shared, forms_api, fsrs, util};
 
 /// Relearning cards due within this window are shown when nothing else is left.
 const LEARN_AHEAD_SECS: i64 = 20 * 60;
@@ -420,52 +420,63 @@ fn card_json(item: &Item, card: &Card, now: i64, day_end: i64) -> Value {
 #[derive(Deserialize)]
 pub struct NextQuery {
     mode: Option<String>,
+    /// Present in Alles only. Count grammar exercises since the last forms round.
+    since_forms: Option<u32>,
 }
 
 /// Serves the next Üben item: follow-up after a miss, AI task when selected, or bank exercise.
 pub async fn next(State(st): State<Shared>, Query(q): Query<NextQuery>) -> ApiResult {
     let now = util::now();
     let (day_start, day_end) = util::day_bounds(now);
-    let (picked, counts, bank_ex, use_ai, ai_mode, ai_ready, misses, prefetch_targets) = {
+    let (item, card, bank_ex, use_ai, ai_ready, misses, prefetch_targets, early, due_in) = {
         let db = st.db();
         let settings = db::get_settings(&db)?;
         let cards = db::all_cards(&db)?;
         let queue = build_queue(&cards, &st.cur, &settings, now, &|id| st.bank.count(id) > 0);
         let last = db::last_bank_item(&db)?;
         let picked = pick(&queue, last.as_deref(), q.mode.as_deref(), now).and_then(|id| Some((st.cur.get(&id)?, cards.get(&id)?.clone())));
-        let (bank_ex, picked_exhausted) = match &picked {
-            Some((item, card)) => {
-                let ids: Vec<&str> = st.bank.for_item(&item.id).into_iter().map(|e| e.id.as_str()).collect();
-                let seen = db::bank_last_seen_for(&db, &ids)?;
-                let ex = crate::bank_api::pick_exercise(&st.bank, &seen, &item.id, card, day_start);
-                let exh = !ids.is_empty() && ids.iter().all(|id| seen.contains_key(*id));
-                (ex, exh)
-            }
-            None => (None, false),
-        };
-        let mut counts = queue.counts(now);
-        // Include forms counts; Üben is only done when both topics and forms are finished.
-        counts["forms"] = crate::forms_api::today_counts(&st, &db, settings.form_limit(), now)?;
-        // Reviews are due from midnight of their scheduled day.
-        let use_ai = picked.as_ref().is_some_and(|(item, card)| {
-            card.due.is_none_or(|d| d < day_end) && wants_ai(&settings.ai_in_practice, &item.id, card, picked_exhausted, now)
+        let early = picked.as_ref().is_some_and(|(_, c)| {
+            matches!(c.state, fsrs::LEARN | fsrs::RELEARN) && c.due.is_some_and(|d| d > now)
         });
-        let misses = match &picked {
-            Some((item, _)) => db::misses_since(&db, "card", &item.id, day_start)?,
-            None => 0,
-        };
-        let ai_ready = settings.ai_in_practice != "off" && ai::ready_with(&db, &st.llm, &settings, now)?;
-        let prefetch_targets = match (&picked, ai_ready) {
-            (Some((item, _)), true) => {
-                prefetch_candidates(&db, &settings.ai_in_practice, &cards, &queue.due, |id| bank_exhausted_db(&st, &db, id), &item.id, now)
+        let mut next_form_in = None;
+        if let Some(since) = q.since_forms {
+            let interleave = settings.forms_every > 0 && since >= settings.forms_every;
+            // Check forms before waiting for or marking an early follow-up as served.
+            if interleave || early || picked.is_none() {
+                let future = q.mode.as_deref() == Some("ahead");
+                let opts = forms_api::QueueOpts {
+                    limit: if picked.is_none() && !interleave { 10 } else { 5 },
+                    future,
+                    reviews_only: !future && !queue.due.is_empty(),
+                    ..Default::default()
+                };
+                let round = forms_api::next_round(&db, &st.forms, &settings, now, opts)?;
+                if !round.items.is_empty() || picked.is_none() {
+                    return Ok(Json(json!({ "forms": round })));
+                }
+                next_form_in = round.next_in;
             }
-            _ => Vec::new(),
+        }
+        let Some((item, card)) = picked else {
+            return Ok(Json(json!({ "done": true })));
         };
-        (picked, counts, bank_ex, use_ai, settings.ai_in_practice.clone(), ai_ready, misses, prefetch_targets)
-    };
-    let Some((item, card)) = picked else {
-        // Pending same-day learning steps are reported in `counts.later` and `counts.forms.later`.
-        return Ok(Json(json!({ "done": true, "counts": counts })));
+        let mut due_in = card.due.map_or(0, |d| (d - now).max(0));
+        if early && let Some(wait) = next_form_in {
+            due_in = due_in.min(wait);
+        }
+        let ids: Vec<&str> = st.bank.for_item(&item.id).into_iter().map(|e| e.id.as_str()).collect();
+        let seen = db::bank_last_seen_for(&db, &ids)?;
+        let bank_ex = crate::bank_api::pick_exercise(&st.bank, &seen, &item.id, &card, day_start);
+        let exhausted = !ids.is_empty() && ids.iter().all(|id| seen.contains_key(*id));
+        let use_ai = card.due.is_none_or(|d| d < day_end) && wants_ai(&settings.ai_in_practice, &item.id, &card, exhausted, now);
+        let misses = if early { db::misses_since(&db, "card", &item.id, day_start)? } else { 0 };
+        let ai_ready = settings.ai_in_practice != "off" && ai::ready_with(&db, &st.llm, &settings, now)?;
+        let prefetch_targets = if ai_ready {
+            prefetch_candidates(&db, &settings.ai_in_practice, &cards, &queue.due, |id| bank_exhausted_db(&st, &db, id), &item.id, now)
+        } else {
+            Vec::new()
+        };
+        (item, card, bank_ex, use_ai, ai_ready, misses, prefetch_targets, early, due_in)
     };
     if !prefetch_targets.is_empty() {
         spawn_prefetch_targets(st.clone(), prefetch_targets);
@@ -473,11 +484,9 @@ pub async fn next(State(st): State<Shared>, Query(q): Query<NextQuery>) -> ApiRe
     // An early learning step is only pulled forward when nothing else is due;
     // after `HOLD_AFTER_MISSES` misses in a day, `hold` enforces waiting.
     let learning = matches!(card.state, fsrs::LEARN | fsrs::RELEARN);
-    let early = card.due.is_some_and(|d| d > now) && learning;
-    let due_in = card.due.map_or(0, |d| (d - now).max(0));
     let hold = misses >= HOLD_AFTER_MISSES;
     // Serve the targeted AI follow-up when available (local-graded bank shape by default, legacy free-text supported).
-    if learning && ai_mode != "off" && ai_ready
+    if learning && ai_ready
         && let Some(ex) = follow_up_for(&st, &item.id, day_start).await?
     {
         db::mark_served(&st.db(), ex.id, util::now())?;
@@ -486,10 +495,9 @@ pub async fn next(State(st): State<Shared>, Query(q): Query<NextQuery>) -> ApiRe
                 "card": card_json(item, &card, now, day_end),
                 "bank": ep::public_exercise_json(&bank_ex),
                 "follow_up_id": ex.id,
-                "counts": counts,
             })
         } else {
-            exercise_json(item, &card, &ex, counts, now, day_end)
+            exercise_json(item, &card, &ex, now, day_end)
         };
         out["ai"] = json!(true);
         out["early"] = json!(early);
@@ -502,7 +510,7 @@ pub async fn next(State(st): State<Shared>, Query(q): Query<NextQuery>) -> ApiRe
         match exercise_for(&st, item).await {
             Ok(ex) => {
                 db::mark_served(&st.db(), ex.id, util::now())?;
-                let mut out = exercise_json(item, &card, &ex, counts, now, day_end);
+                let mut out = exercise_json(item, &card, &ex, now, day_end);
                 out["ai"] = json!(true);
                 return Ok(Json(out));
             }
@@ -511,17 +519,16 @@ pub async fn next(State(st): State<Shared>, Query(q): Query<NextQuery>) -> ApiRe
     }
     let ex = bank_ex.ok_or_else(|| anyhow::anyhow!("Keine Übung für {}", item.id))?;
     Ok(Json(json!({
-        "card": card_json(item, &card, now, day_end), "bank": crate::bank::public_json(ex), "counts": counts, "early": early, "due_in": due_in,
+        "card": card_json(item, &card, now, day_end), "bank": crate::bank::public_json(ex), "early": early, "due_in": due_in,
         "hold": hold,
     })))
 }
 
-fn exercise_json(item: &Item, card: &Card, ex: &db::Exercise, counts: Value, now: i64, day_end: i64) -> Value {
+fn exercise_json(item: &Item, card: &Card, ex: &db::Exercise, now: i64, day_end: i64) -> Value {
     let p = &ex.payload;
     json!({
         "card": card_json(item, card, now, day_end),
         "exercise": { "id": ex.id, "task_type": p["task_type"], "instruction": p["instruction"], "prompt": p["prompt"], "hint": p["hint"] },
-        "counts": counts,
     })
 }
 
