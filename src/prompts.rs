@@ -58,7 +58,9 @@ pub fn drill_generate(
         "Write one short German production exercise (no fill-in-the-blank). {LEARNER}\n\
 Unambiguous on one read: the learner must immediately know both what to say and which grammar structure to use, without guessing. Adult, varied situations.\n\
 - Answer: 1–2 natural standard-German sentences (≤35 words) genuinely requiring the specific rule/forms in 'Rule' (never a trivial adjacent form – e.g. nominative 'man' does not test oblique 'einen/einem' or standalone 'einer/keiner/welche').\n\
-- Don't give away the German answer or the choice being tested: name the structure, category, base form, or pair of options in 'instruction' (e.g. 'mit „derselbe“ oder „der gleiche“', 'mit einer Form von „man“'), never the winning option or exact inflected fill.\n\
+- Don't give away the German answer or the choice being tested: name the structure, category, base form, or pair of options in 'instruction' (e.g. 'mit „derselbe“ oder „der gleiche“', 'mit einer Form von „man“'), never the winning option or exact inflected fill. The same goes for 'prompt': no tested form in it, not even in \
+another person or a paraphrase – give facts as keywords, infinitives or another tense (testing Präteritum: \"Zug verpassen, Taxi \
+nehmen\", never \"Sie nahmen ein Taxi\").\n\
 - 'instruction': 1 short, plain German sentence (Sie-form, no heavy grammatical jargon) stating the exact action AND, whenever a valid German answer could otherwise avoid the target structure, the required structure/constraint (e.g. 'Übersetzen Sie den Satz ins Deutsche und drücken Sie „you“ allgemein mit einer Form von „man“ aus.', 'Übersetzen Sie den Satz ins Deutsche und drücken Sie die Vermutung mit Futur I aus.', 'Berichten Sie in zwei Sätzen im Präteritum.', 'Formulieren Sie den Satz mit „derselbe“ oder „der gleiche“ um.').\n\
 - 'reference': 1 natural, idiomatic model answer matching 'instruction' + 'prompt' and genuinely using the target structure.\n\
 - 'hint': usually empty; at most one unfamiliar vocabulary word, never the target form.\n\
@@ -1184,7 +1186,9 @@ is itself correct German with a different meaning (e.g. without \"darauf\", \"Ic
 instead of \"sich freuen auf\"), say exactly that. No filler or generic study advice.\n\
 3. 'kontrast': 0–2 items the learner most likely confuses it with, each with one short natural example sentence \
 (e.g. {{\"wendung\": \"fragen nach + Dat\", \"beispiel\": \"Er fragt nach dem Weg.\"}}). [] if there is no real confusable item – \
-never invent one.\n\
+never invent one. When the learner's preposition is right and only the case is wrong, the first item must be an expression with \
+the SAME preposition and the other case, taken from the evidence (e.g. \"bestehen auf + Dat\" for \"neidisch auf + Akk\"), and \
+'erklaerung' contrasts exactly these two.\n\
 4. 'aufgaben': exactly 3 exercises, each with \"fokus\": \"ziel\" (tests the stubborn item) or \"kontrast\" (tests the first \
 'kontrast' item). Order: ziel, kontrast, ziel – or three times ziel when 'kontrast' is empty. Each in a different everyday \
 context, never the card sentence or an example from the evidence. In every \"ziel\" exercise the learner's typical wrong answer must \

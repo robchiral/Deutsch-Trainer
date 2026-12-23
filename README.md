@@ -64,9 +64,8 @@ Credentials are stored separately from database backups.
 ## Development
 
 ```sh
-cargo test
-cargo clippy --all-targets
-swift build --package-path macos
+./scripts/check.sh      # tests, clippy and the SwiftUI build, in parallel
+./scripts/make-app.sh   # build, sign and install the app
 ```
 
 See the [exercise bank guide](data/uebungen/ANLEITUNG.md) to add grammar

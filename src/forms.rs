@@ -134,6 +134,13 @@ fn stem(stichwort: &str) -> (String, bool) {
     }
 }
 
+/// Preposition and case of a fixed expression, read from its note ("neidisch auf + Akk" -> `("auf", "Akk")`).
+fn prep_case(f: &Form) -> Option<(&str, &str)> {
+    let (left, right) = f.hinweis.split_once(" + ")?;
+    let case = ["Akk", "Dat"].into_iter().find(|c| right.starts_with(c))?;
+    Some((left.split_whitespace().last()?, case))
+}
+
 /// Fixed forms with two gaps test preposition + case (`___ ___ (der) Bus` -> `auf | den`).
 pub const PREP_CASE_GAPS: usize = 2;
 
@@ -152,6 +159,56 @@ fn validate(set: &FormSet, f: &Form) -> Result<(), String> {
 }
 
 impl Forms {
+    /// Headwords of the other fixed expressions with the same preposition: `(same case, other case)`.
+    fn case_neighbours<'a>(&'a self, f: &'a Form) -> Option<(&'a str, &'a str, Vec<&'a str>, Vec<&'a str>)> {
+        let (prep, case) = prep_case(f).filter(|_| f.kind == "rektion")?;
+        let (mut same, mut other) = (Vec::new(), Vec::new());
+        for x in self.all.iter().filter(|x| x.kind == "rektion" && x.id != f.id) {
+            if let Some((p, c)) = prep_case(x)
+                && p == prep
+            {
+                let word = x.stichwort.split(" (").next().unwrap_or(&x.stichwort);
+                let list = if c == case { &mut same } else { &mut other };
+                if !list.contains(&word) {
+                    list.push(word);
+                }
+            }
+        }
+        Some((prep, case, same, other))
+    }
+
+    /// One line for a right preposition with the wrong case: which fixed expressions share this case and
+    /// which take the other one, so the learner sees the pattern instead of one more isolated fact.
+    pub fn case_contrast(&self, f: &Form) -> Option<String> {
+        let (prep, case, same, other) = self.case_neighbours(f)?;
+        let quote = |words: &[&str]| words.iter().take(3).map(|w| format!("„{w}“")).collect::<Vec<_>>().join(", ");
+        let other_case = if case == "Akk" { "Dat" } else { "Akk" };
+        let name = |c: &str| if c == "Akk" { "Akkusativ" } else { "Dativ" };
+        let (long, other_long) = (name(case), name(other_case));
+        let two_way = ["an", "auf", "in", "über", "unter", "vor"].contains(&prep);
+        match (same.len(), other.len()) {
+            _ if !two_way => Some(format!("„{prep}“ steht immer mit {long}.")),
+            (0..=1, 0) => None,
+            (_, 0) => Some(format!("Feste Verbindungen mit „{prep}“ haben fast immer {long}, z. B. {}.", quote(&same))),
+            (s, o) if s >= 5 * o => {
+                Some(format!("Feste Verbindungen mit „{prep}“ haben fast immer {long}; Ausnahmen mit {other_long}: {}.", quote(&other)))
+            }
+            (s, o) if o >= 5 * s.max(1) => Some(format!(
+                "Eine Ausnahme: Feste Verbindungen mit „{prep}“ haben sonst fast immer {other_long}, z. B. {}.",
+                quote(&other)
+            )),
+            _ => Some(format!("{prep} + {case} wie {} – aber {prep} + {other_case} bei {}.", quote(&same), quote(&other))),
+        }
+    }
+
+    /// The same neighbours as evidence for a Hartnäckig round (English, for the prompt).
+    pub fn case_evidence(&self, f: &Form) -> Option<String> {
+        let (prep, case, _, other) = self.case_neighbours(f)?;
+        let other_case = if case == "Akk" { "Dat" } else { "Akk" };
+        (!other.is_empty())
+            .then(|| format!("Same preposition with the other case ({prep} + {other_case}): {}", other.iter().take(6).copied().collect::<Vec<_>>().join(", ")))
+    }
+
     pub fn load(dir: &Path, cur: &Curriculum) -> Result<(Self, Vec<String>)> {
         let mut files: Vec<_> = match std::fs::read_dir(dir) {
             Ok(rd) => rd.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.extension().is_some_and(|x| x == "json")).collect(),

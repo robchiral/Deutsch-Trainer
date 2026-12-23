@@ -358,6 +358,26 @@ fn strip_punct(s: &str) -> String {
         .join(" ")
 }
 
+/// Adverbs that may open a clause after a comma or a new sentence alike ("…, trotzdem gingen wir" = "…. Trotzdem gingen wir").
+/// Without "damit", "dadurch" etc.: those also introduce or announce subordinate clauses, which cannot stand alone.
+const CLAUSE_OPENERS: [&str; 19] = [
+    "trotzdem", "dennoch", "deshalb", "deswegen", "daher", "darum", "folglich", "somit", "demnach", "infolgedessen",
+    "nichtsdestotrotz", "allerdings", "jedoch", "sonst", "andernfalls", "stattdessen", "außerdem", "dann", "danach",
+];
+
+/// Lowercases a clause opener after a sentence end, so both punctuations compare equal.
+fn join_clauses(s: &str) -> String {
+    let mut after_stop = false;
+    let mut out: Vec<String> = Vec::new();
+    for w in words(s) {
+        let lower = lower_first(w);
+        let opener = after_stop && CLAUSE_OPENERS.contains(&lower.trim_end_matches(|c: char| !c.is_alphanumeric()));
+        after_stop = w.ends_with(['.', '!', '?']);
+        out.push(if opener { lower } else { w.to_string() });
+    }
+    out.join(" ")
+}
+
 fn lower_first(s: &str) -> String {
     let mut c = s.chars();
     c.next().map(|f| f.to_lowercase().chain(c).collect()).unwrap_or_default()
@@ -367,8 +387,7 @@ fn lower_first(s: &str) -> String {
 fn compare_with(given: &str, accepted: &[String], sentence: bool, case_strict: bool) -> (Verdict, &'static str) {
     let prep = |s: &str| {
         if sentence {
-            let p = strip_punct(s);
-            if case_strict { p } else { lower_first(&p) }
+            if case_strict { strip_punct(s) } else { lower_first(&strip_punct(&join_clauses(s))) }
         } else {
             clean(s)
         }
@@ -753,6 +772,22 @@ mod tests {
             }
         }
         crate::text::squash_ws(&out)
+    }
+
+    #[test]
+    fn clause_openers_after_comma_or_full_stop() {
+        let e = ex(json!({ "id": "t", "item": "konzessiv", "type": "umformen", "task": "Formulieren Sie mit „trotzdem“.",
+            "source": "Obwohl es regnete, gingen wir spazieren.", "solutions": ["Es regnete, trotzdem gingen wir spazieren."], "explanation": "" }));
+        let verdict = |t: &str| grade(&e, &json!({ "text": t })).verdict;
+        assert_eq!(verdict("Es regnete. Trotzdem gingen wir spazieren."), Verdict::Richtig);
+        assert_eq!(verdict("Es regnete; trotzdem gingen wir spazieren."), Verdict::Richtig);
+        // Capitalised after a comma stays a capitalisation slip; word order still counts.
+        assert_eq!(verdict("Es regnete, Trotzdem gingen wir spazieren."), Verdict::Fast);
+        assert_eq!(verdict("Es regnete. Trotzdem wir gingen spazieren."), Verdict::Falsch);
+        // A subordinate clause does not become a sentence of its own.
+        let damit = ex(json!({ "id": "t2", "item": "final", "type": "umformen", "task": "Verbinden Sie mit „damit“.", "source": "",
+            "solutions": ["Ich erkläre es dir, damit du es verstehst."], "explanation": "" }));
+        assert_eq!(grade(&damit, &json!({ "text": "Ich erkläre es dir. Damit du es verstehst." })).verdict, Verdict::Fast);
     }
 
     /// Loads the exercise bank once and validates schema, topic depth, leakage, rule copies, and duplicates.

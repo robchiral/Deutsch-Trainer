@@ -603,6 +603,12 @@ pub async fn answer(State(st): State<Shared>, Json(req): Json<AnswerReq>) -> Api
             Ok((attempt_id, rate, archived, intervals, next))
         })?
     };
+    // Right preposition, wrong case: show the pattern behind the case, not only this one fact.
+    let case_slip = matches!(fields.as_slice(), [prep, case] if prep.3 && !case.3 && !case.1.trim().is_empty());
+    let hinweis = match st.forms.case_contrast(f).filter(|_| case_slip) {
+        Some(contrast) => format!("{}\n{contrast}", f.hinweis),
+        None => f.hinweis.clone(),
+    };
     let fields: Vec<Value> =
         fields.iter().map(|(label, given, expected, ok)| json!({ "label": label, "given": given, "expected": expected, "ok": ok })).collect();
     Ok(Json(json!({
@@ -610,7 +616,7 @@ pub async fn answer(State(st): State<Shared>, Json(req): Json<AnswerReq>) -> Api
         "verdict": if correct { "richtig" } else { "falsch" },
         "fields": fields,
         "solution": solution,
-        "hinweis": f.hinweis,
+        "hinweis": hinweis,
         "rating": rate,
         "archived": archived,
         "intervals": intervals,
@@ -1095,6 +1101,15 @@ mod tests {
         let case = grade(bitten, &gaps("um", "einem"));
         assert_eq!((case[0].0.as_str(), case[0].3, case[1].0.as_str(), case[1].3, case[1].2.as_str()), ("Präposition", true, "Kasus", false, "einen"));
         assert_eq!(solution_text(bitten), "Darf ich Sie um einen Gefallen bitten?");
+        // Case contrast: rule with exceptions, the exception itself, mixed prepositions, one-case prepositions.
+        let contrast = |id: &str| forms.case_contrast(forms.get(id).unwrap()).unwrap_or_default();
+        assert_eq!(contrast("rektion:neidisch"), "Feste Verbindungen mit „auf“ haben fast immer Akkusativ; Ausnahmen mit Dativ: „bestehen“, „beruhen“.");
+        assert!(contrast("rektion:bestehen-fordern").starts_with("Eine Ausnahme: Feste Verbindungen mit „auf“ haben sonst fast immer Akkusativ"));
+        assert!(contrast("rektion:denken").starts_with("an + Akk wie „") && contrast("rektion:denken").contains("aber an + Dat bei „teilnehmen“"));
+        assert_eq!(contrast("rektion:bitten"), "„um“ steht immer mit Akkusativ.");
+        assert!(forms.case_contrast(forms.get("nomen:hand").unwrap()).is_none());
+        assert!(forms.case_evidence(forms.get("rektion:neidisch").unwrap()).unwrap().contains("(auf + Dat): bestehen, beruhen"));
+        assert!(forms.case_evidence(bitten).is_none());
         let mixed = grade(forms.get("rektion:erzaehlen").unwrap(), &gaps("über", "deinem"));
         assert_eq!((mixed[0].3, mixed[1].3, mixed[1].2.as_str()), (true, false, "deinen"));
         assert!(!grade(forms.get("dativverben:danken").unwrap(), &FormAnswer { text: "ihnen".into(), ..Default::default() })[0].3);

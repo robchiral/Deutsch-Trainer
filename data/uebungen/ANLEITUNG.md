@@ -25,7 +25,7 @@ Gemeinsame Felder: `id` (eindeutig, z. B. `kas-123`), `item` (Themen-id), `type`
 | `auswahl` | `text` mit genau einer `___`; `options` (2–4); `answer` | exakt |
 | `satzbau` | `prefix`/`suffix` (fester Satzrahmen), `tiles` (Wortkarten), `solutions` (alle akzeptierten Reihenfolgen) | Reihenfolge der Wörter; Satzzeichen und Groß/Klein egal |
 | `fehler` | `text` mit genau einem Fehler; `wrong` (falsches Wort/Wortgruppe, muss genau einmal vorkommen); `correct` (Korrekturen). `"wrong": null` = Satz ist korrekt | Lernende markieren ein oder mehrere Wörter und ersetzen sie; richtig ist jede Markierung, die zum korrigierten Satz führt |
-| `umformen` | `task`, `source`, `solutions` (alle akzeptierten Lösungen) | ganzer Satz; Satzzeichen und Großbuchstabe am Anfang egal |
+| `umformen` | `task`, `source`, `solutions` (alle akzeptierten Lösungen) | ganzer Satz; Satzzeichen und Großbuchstabe am Anfang egal, vor *trotzdem*, *deshalb*, *dann* … auch Punkt statt Komma |
 | `komma` | `text`: der korrekte Satz mit allen Pflichtkommas (Kommas direkt am Wort) | Kommapositionen müssen exakt stimmen – deshalb **nur Sätze mit eindeutigen Pflichtkommas** (keine fakultativen Kommas, z. B. bei bloßem zu-Infinitiv ohne Einleitewort oder zwischen Hauptsätzen mit und) |
 
 Beispiele:
