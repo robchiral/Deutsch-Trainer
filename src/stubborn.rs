@@ -377,6 +377,10 @@ fn gen_input(st: &AppState, conn: &Connection, entry: &Entry, now: i64) -> Resul
     let since = util::day_offset(now, -(WINDOW_DAYS - 1));
     let misses = misses_for(st, conn, &entry.row.kind, &entry.row.target, since)?;
     let mut ev = evidence(entry, &misses);
+    if let Some(line) = entry.meta.form.as_ref().and_then(|f| st.forms.case_evidence(f)) {
+        ev.push_str(&line);
+        ev.push('\n');
+    }
     ev.push_str(&topic_block(st, &entry.meta.topic));
     let top = misses.first();
     Ok(GenInput {

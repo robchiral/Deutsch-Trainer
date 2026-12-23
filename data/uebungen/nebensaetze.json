@@ -1,5 +1,5 @@
 [
-  {"id": "k2s-039", "item": "kausal", "type": "luecke", "text": "Warum bist du so spät? – ___ der Bus Verspätung hatte.", "answers": [["Weil", "Da"]], "explanation": "Antwort auf warum: weil (Nebensatz allein ist gesprochen üblich)."},
+  {"id": "k2s-039", "item": "kausal", "type": "luecke", "text": "Warum bist du so spät? – ___ der Bus Verspätung hatte.", "answers": [["Weil", "Da", "weil", "da"]], "explanation": "Antwort auf warum: weil (Nebensatz allein ist gesprochen üblich)."},
   {"id": "k2s-036", "item": "kausal", "type": "auswahl", "text": "Ich nehme ein Taxi, ___ es schon so spät ist.", "options": ["da", "denn", "deshalb"], "answer": "da", "explanation": "da + bekannter Grund, Verb am Ende."},
   {"id": "sn-050", "item": "kausal", "type": "auswahl", "text": "___ das Wetter schlecht war, haben wir die Wanderung abgesagt.", "options": ["Da", "Denn", "Deshalb"], "answer": "Da", "explanation": "da leitet einen Nebensatz mit bekanntem Grund ein (Verb am Ende)."},
   {"id": "vs-017", "item": "kausal", "type": "auswahl", "text": "Ich gehe heute nicht mit, ___ ich morgen früh raus muss.", "options": ["zumal", "trotzdem", "deshalb"], "answer": "zumal", "explanation": "zumal = vor allem weil (zusätzlicher Grund)."},

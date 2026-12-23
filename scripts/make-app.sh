@@ -10,46 +10,28 @@ REPO=$(pwd)
 VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
 VERSION="${VERSION:-1.0}"
 
-# 1. Build the Rust API backend.
-cargo build --locked --release --target-dir target
+# 1. Build the Rust API backend in the background while Swift compiles (separate build folders).
+cargo build --locked --release --target-dir target &
+CARGO_PID=$!
 
 # 2. Build the native SwiftUI macOS app.
-# Standalone Command Line Tools for macOS 27 ships SwiftUI.State as a macro whose
-# compiler plugin (SwiftUIMacros) only ships in full Xcode.app; fall back to the
-# bundled MacOSX26 SDK when Xcode.app isn't active and MacOSX26.sdk is present.
-SWIFT_SDK=""
-if [ -z "${SDKROOT:-}" ]; then
-  if [ ! -f "$(xcode-select -p)/usr/lib/swift/host/plugins/libSwiftUIMacros.dylib" ] \
-     && [ -d "/Library/Developer/CommandLineTools/SDKs/MacOSX26.sdk" ]; then
-    SWIFT_SDK="/Library/Developer/CommandLineTools/SDKs/MacOSX26.sdk"
-  fi
-else
-  SWIFT_SDK="$SDKROOT"
-fi
-
+. "$REPO/scripts/swift-sdk.sh"
 SWIFT_CACHE="$REPO/target/swift-module-cache"
 mkdir -p "$SWIFT_CACHE"
-if [ -n "$SWIFT_SDK" ]; then
-  SDKROOT="$SWIFT_SDK" CLANG_MODULE_CACHE_PATH="$SWIFT_CACHE" swift build \
-    --package-path "$REPO/macos" \
-    -c release \
-    --scratch-path "$REPO/target/swift-build" \
-    -Xswiftc -module-cache-path -Xswiftc "$SWIFT_CACHE"
-else
+swift_build() {
   CLANG_MODULE_CACHE_PATH="$SWIFT_CACHE" swift build \
     --package-path "$REPO/macos" \
     -c release \
-    --scratch-path "$REPO/target/swift-build" \
-    -Xswiftc -module-cache-path -Xswiftc "$SWIFT_CACHE"
-fi
+    --scratch-path "$REPO/target/swift-build" "$@"
+}
+SWIFT_OK=1
+swift_build -Xswiftc -module-cache-path -Xswiftc "$SWIFT_CACHE" || SWIFT_OK=0
+wait "$CARGO_PID"
+[ "$SWIFT_OK" = 1 ]
 
 SWIFT_BIN="$REPO/target/swift-build/release/DeutschTrainer"
 if [ ! -x "$SWIFT_BIN" ]; then
-  SWIFT_BIN=$(SDKROOT="$SWIFT_SDK" CLANG_MODULE_CACHE_PATH="$SWIFT_CACHE" swift build \
-    --package-path "$REPO/macos" \
-    -c release \
-    --scratch-path "$REPO/target/swift-build" \
-    --show-bin-path)/DeutschTrainer
+  SWIFT_BIN=$(swift_build --show-bin-path)/DeutschTrainer
 fi
 
 # 3. Assemble target/Deutsch Trainer.app.

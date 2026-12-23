@@ -3,9 +3,11 @@
 //!     cargo run --release --example probe -- gemini:gemini-3.5-flash-lite openrouter:baidu/ernie-5.5-flash-preview:free
 //!
 //! Each case has a known answer (real errors, valid-but-unusual German that must NOT be
-//! "corrected", missing content). Models run concurrently; cases run sequentially per model.
+//! "corrected", missing content). Models run concurrently; so do the
+//! cases of plan and paid models (free tiers stay sequential because of their rate limits).
 //! `PROBE_ONLY=<substr>` runs matching cases with full output; `samples` prints generation
-//! samples only; `folgeaufgaben` prints post-miss follow-up tasks only; `hartnaeckig` prints Hartnäckig rounds only.
+//! samples only; `folgeaufgaben` prints post-miss follow-up tasks only; `hartnaeckig` prints Hartnäckig rounds only;
+//! `aufgaben` prints AI tasks in Üben only.
 
 #![allow(dead_code)]
 
@@ -267,61 +269,82 @@ async fn ask<T: serde::de::DeserializeOwned>(llm: &llm::Llm, spec: &str, system:
     Err(last.unwrap())
 }
 
+/// Cases in flight per model: plan and paid models take several, free tiers stay sequential (see `pacing`).
+fn parallel(spec: &str) -> usize {
+    if spec.starts_with("chatgpt:") || spec.starts_with("openai:") { 6 } else { 1 }
+}
+
 async fn run_model(llm: Arc<llm::Llm>, cur: Arc<curriculum::Curriculum>, spec: String) -> Vec<Result<Outcome, String>> {
-    let mut out = Vec::new();
-    for case in selected() {
-        let result = match &case.kind {
-            Kind::Drill { item, prompt, reference } => {
-                let item = cur.get(item).expect("unknown item");
-                let task = GeneratedExercise {
-                    task_type: "translate".into(),
-                    instruction: "Übersetzen Sie ins Deutsche.".into(),
-                    prompt: prompt.to_string(),
-                    hint: String::new(),
-                    reference: reference.to_string(),
-                };
-                let (system, user) = prompts::drill_grade(item, &task, case.answer, cur.tag_list());
-                ask::<DrillFeedback>(&llm, &spec, &system, &user, 0.1).await.map(|(fb, secs)| {
-                    let (passed, total, fails) = score(&case, Some(&fb.target), fb.meaning_ok, &fb.corrected, &fb.errors);
-                    Outcome { passed, total, secs, detail: format!("{} | corrected: {}", fails.join(", "), fb.corrected) }
-                })
-            }
-            Kind::Back { english, original } => {
-                let (system, user) = prompts::backtranslation_grade(english, original, "", case.answer, cur.tag_list());
-                ask::<BacktranslationFeedback>(&llm, &spec, &system, &user, 0.1).await.map(|(fb, secs)| {
-                    let (passed, total, fails) = score(&case, None, fb.meaning_ok, &fb.corrected, &fb.errors);
-                    Outcome { passed, total, secs, detail: format!("{} | corrected: {}", fails.join(", "), fb.corrected) }
-                })
-            }
-            Kind::Talk { scenario, history } => {
-                let (system, user) = prompts::talk_check(scenario, "Gesprächspartner", "B2", history, case.answer, cur.tag_list());
-                ask::<TalkCheck>(&llm, &spec, &system, &user, 0.1).await.map(|(fb, secs)| {
-                    let (passed, total, fails) = score(&case, None, None, &fb.corrected, &fb.errors);
-                    let errors: Vec<String> = fb.errors.iter().map(|e| format!("{} → {} [{}]", e.wrong, e.right, e.tag)).collect();
-                    Outcome { passed, total, secs, detail: format!("{} | errors: {} | corrected: {}", fails.join(", "), errors.join("; "), fb.corrected) }
-                })
-            }
-            Kind::Stubborn { muster, erklaerung, task, beispiel } => {
-                let (system, user) = prompts::stubborn_sentence_grade(muster, erklaerung, task, beispiel, case.answer, cur.tag_list());
-                ask::<DrillFeedback>(&llm, &spec, &system, &user, 0.1).await.map(|(fb, secs)| {
-                    let (passed, total, fails) = score(&case, Some(&fb.target), fb.meaning_ok, &fb.corrected, &fb.errors);
-                    let errors: Vec<String> = fb.errors.iter().map(|e| format!("{} → {} [{}]", e.wrong, e.right, e.tag)).collect();
-                    Outcome { passed, total, secs, detail: format!("{} | errors: {} | corrected: {}", fails.join(", "), errors.join("; "), fb.corrected) }
-                })
-            }
-            Kind::Write { task, level } => {
-                let (system, user) = prompts::writing_grade(task, case.answer, "", cur.tag_list(), level);
-                ask::<WritingFeedback>(&llm, &spec, &system, &user, 0.2).await.map(|(fb, secs)| {
-                    let (passed, total, fails) = score(&case, None, None, &fb.corrected, &fb.errors);
-                    let errors: Vec<String> = fb.errors.iter().map(|e| format!("{} → {} [{}]", e.wrong, e.right, e.tag)).collect();
-                    Outcome { passed, total, secs, detail: format!("{} | errors: {} | corrected: {}", fails.join(", "), errors.join("; "), fb.corrected) }
-                })
-            }
-        };
-        out.push(result.map_err(|e| format!("{e:#}")));
-        tokio::time::sleep(pacing(&spec)).await;
+    let slots = Arc::new(tokio::sync::Semaphore::new(parallel(&spec)));
+    let handles: Vec<_> = selected()
+        .into_iter()
+        .map(|case| {
+            let (llm, cur, spec, slots) = (llm.clone(), cur.clone(), spec.clone(), slots.clone());
+            tokio::spawn(async move {
+                let _slot = slots.acquire().await.expect("semaphore closed");
+                let result = run_case(&llm, &cur, &spec, &case).await;
+                tokio::time::sleep(pacing(&spec)).await;
+                result
+            })
+        })
+        .collect();
+    let mut out = Vec::with_capacity(handles.len());
+    for handle in handles {
+        out.push(handle.await.unwrap_or_else(|e| Err(e.to_string())));
     }
     out
+}
+
+async fn run_case(llm: &llm::Llm, cur: &curriculum::Curriculum, spec: &str, case: &Case) -> Result<Outcome, String> {
+    let result = match &case.kind {
+        Kind::Drill { item, prompt, reference } => {
+            let item = cur.get(item).expect("unknown item");
+            let task = GeneratedExercise {
+                task_type: "translate".into(),
+                instruction: "Übersetzen Sie ins Deutsche.".into(),
+                prompt: prompt.to_string(),
+                hint: String::new(),
+                reference: reference.to_string(),
+            };
+            let (system, user) = prompts::drill_grade(item, &task, case.answer, cur.tag_list());
+            ask::<DrillFeedback>(llm, spec, &system, &user, 0.1).await.map(|(fb, secs)| {
+                let (passed, total, fails) = score(case, Some(&fb.target), fb.meaning_ok, &fb.corrected, &fb.errors);
+                Outcome { passed, total, secs, detail: format!("{} | corrected: {}", fails.join(", "), fb.corrected) }
+            })
+        }
+        Kind::Back { english, original } => {
+            let (system, user) = prompts::backtranslation_grade(english, original, "", case.answer, cur.tag_list());
+            ask::<BacktranslationFeedback>(llm, spec, &system, &user, 0.1).await.map(|(fb, secs)| {
+                let (passed, total, fails) = score(case, None, fb.meaning_ok, &fb.corrected, &fb.errors);
+                Outcome { passed, total, secs, detail: format!("{} | corrected: {}", fails.join(", "), fb.corrected) }
+            })
+        }
+        Kind::Talk { scenario, history } => {
+            let (system, user) = prompts::talk_check(scenario, "Gesprächspartner", "B2", history, case.answer, cur.tag_list());
+            ask::<TalkCheck>(llm, spec, &system, &user, 0.1).await.map(|(fb, secs)| {
+                let (passed, total, fails) = score(case, None, None, &fb.corrected, &fb.errors);
+                let errors: Vec<String> = fb.errors.iter().map(|e| format!("{} → {} [{}]", e.wrong, e.right, e.tag)).collect();
+                Outcome { passed, total, secs, detail: format!("{} | errors: {} | corrected: {}", fails.join(", "), errors.join("; "), fb.corrected) }
+            })
+        }
+        Kind::Stubborn { muster, erklaerung, task, beispiel } => {
+            let (system, user) = prompts::stubborn_sentence_grade(muster, erklaerung, task, beispiel, case.answer, cur.tag_list());
+            ask::<DrillFeedback>(llm, spec, &system, &user, 0.1).await.map(|(fb, secs)| {
+                let (passed, total, fails) = score(case, Some(&fb.target), fb.meaning_ok, &fb.corrected, &fb.errors);
+                let errors: Vec<String> = fb.errors.iter().map(|e| format!("{} → {} [{}]", e.wrong, e.right, e.tag)).collect();
+                Outcome { passed, total, secs, detail: format!("{} | errors: {} | corrected: {}", fails.join(", "), errors.join("; "), fb.corrected) }
+            })
+        }
+        Kind::Write { task, level } => {
+            let (system, user) = prompts::writing_grade(task, case.answer, "", cur.tag_list(), level);
+            ask::<WritingFeedback>(llm, spec, &system, &user, 0.2).await.map(|(fb, secs)| {
+                let (passed, total, fails) = score(case, None, None, &fb.corrected, &fb.errors);
+                let errors: Vec<String> = fb.errors.iter().map(|e| format!("{} → {} [{}]", e.wrong, e.right, e.tag)).collect();
+                Outcome { passed, total, secs, detail: format!("{} | errors: {} | corrected: {}", fails.join(", "), errors.join("; "), fb.corrected) }
+            })
+        }
+    };
+    result.map_err(|e| format!("{e:#}"))
 }
 
 fn selected() -> Vec<Case> {
@@ -378,7 +401,8 @@ Learner's wrong answers (wrong → right, how often):\n- Händer → Hände (8×
         ("neidisch auf", false, "adjektive-praeposition", "Stubborn item: Form from the list \"Feste Präpositionen (Verben, Adjektive, Nomen)\": neidisch auf + Akk\n\
 Cloze card, always the same sentence in Üben: Viele sind neidisch ___ ___ (ihr) Erfolg.  →  auf | ihren\n\
 Note shown after answering: neidisch auf + Akk\nFirst try of the day wrong on 5 of 6 learning days.\n\
-Learner's wrong answers (wrong → right, how often):\n- ihrem → ihren (14×)\n- um → auf (2×)\n"),
+Learner's wrong answers (wrong → right, how often):\n- ihrem → ihren (14×)\n- um → auf (2×)\n\
+Same preposition with the other case (auf + Dat): bestehen, beruhen\n"),
         ("korrelat-da", true, "korrelat-da", "Stubborn item: Grammar topic \"Korrelat da(r)- + Nebensatz/Infinitiv\" (Rektion & Valenz)\n\
 First try of the day wrong on 6 of 6 learning days.\nLearner's wrong answers (wrong → right, how often):\n\
 - Ersetzen Sie die Wortgruppe durch einen dass-Satz. Ich freue mich auf deinen Besuch. | Ich freue mich, dass du mich besuchst. → Ich freue mich darauf, dass du mich besuchst. (4×)\n\
@@ -412,6 +436,37 @@ First try of the day wrong on 6 of 6 learning days.\nLearner's wrong answers (wr
             Err(e) => lines.push(format!("  [Hartnäckig {name}] ERROR {e:#}")),
         }
         tokio::time::sleep(pacing(spec)).await;
+    }
+    lines
+}
+
+/// AI tasks in Üben for form-heavy topics, where the prompt easily gives the tested form away.
+async fn drill_samples(llm: Arc<llm::Llm>, cur: Arc<curriculum::Curriculum>, spec: &str) -> Vec<String> {
+    let slots = Arc::new(tokio::sync::Semaphore::new(parallel(spec)));
+    let mut handles = Vec::new();
+    for (item, errors) in [
+        ("praeteritum", [("gehte", "ging"), ("denkte", "dachte")]),
+        ("konj2-vergangenheit", [("würde gekommen", "wäre gekommen"), ("hätte gegangen", "wäre gegangen")]),
+        ("perfekt-hilfsverb", [("habe gefahren", "bin gefahren"), ("hat geblieben", "ist geblieben")]),
+    ] {
+        for (task_type, topic) in [("situation", "Reisen und Verkehr"), ("situation", "Arbeit und Beruf"), ("transform", "Freundschaft"), ("situation", "Essen und Kochen")] {
+            let (llm, cur, spec, slots) = (llm.clone(), cur.clone(), spec.to_string(), slots.clone());
+            handles.push(tokio::spawn(async move {
+                let _slot = slots.acquire().await.expect("semaphore closed");
+                let errors = errors.map(|(w, r)| (w.to_string(), r.to_string()));
+                let (system, user) = prompts::drill_generate(cur.get(item).unwrap(), task_type, topic, &[], &errors, None);
+                let line = match ask::<GeneratedExercise>(&llm, &spec, &system, &user, 0.9).await {
+                    Ok((ex, secs)) => format!("  [{item} {task_type}, {secs:.1}s] {}\n    PROMPT: {}\n    REFERENCE: {}", ex.instruction, ex.prompt, ex.reference),
+                    Err(e) => format!("  [{item}] ERROR {e:#}"),
+                };
+                tokio::time::sleep(pacing(&spec)).await;
+                line
+            }));
+        }
+    }
+    let mut lines = Vec::new();
+    for h in handles {
+        lines.push(h.await.unwrap_or_else(|e| e.to_string()));
     }
     lines
 }
@@ -526,6 +581,7 @@ async fn main() -> anyhow::Result<()> {
                 "" | "samples" => generation_samples(&llm, &cur, &spec).await,
                 "folgeaufgaben" => follow_up_samples(&llm, &cur, &spec).await,
                 "hartnaeckig" => stubborn_samples(&llm, &cur, &spec).await,
+                "aufgaben" => drill_samples(llm.clone(), cur.clone(), &spec).await,
                 _ => Vec::new(),
             };
             (results, samples)
