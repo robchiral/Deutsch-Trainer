@@ -1,6 +1,6 @@
 //! Ausdrücke: phrase cards written automatically from the learner's own mistakes. A strong model picks the reusable
 //! phrases that were translated literally and writes English → German cards, a second call solves them blind, and only
-//! confirmed, non-duplicate cards join Eigene Karten – a few per day, scheduled by FSRS like every other form.
+//! confirmed, non-duplicate cards join Ausdrücke – a few per day, scheduled by FSRS like every other form.
 
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicI64, Ordering};
@@ -82,12 +82,13 @@ fn collect(conn: &Connection, now: i64) -> Result<Vec<Source>> {
     );
     let mut stmt = conn.prepare(&sql)?;
     // Same wrong or same right wording in another answer ("Das ist warum" three times in a month).
-    let mut before = conn.prepare(
+    let mut before = conn.prepare(&format!(
         "SELECT EXISTS (SELECT 1 FROM errors e JOIN attempts a ON a.id = e.attempt_id
-            WHERE a.kind IN ('write', 'sentence', 'talk', 'read', 'translate', 'drill') AND a.answer <> ?1
+            WHERE a.kind IN {kinds} AND a.answer <> ?1
               AND (LOWER(e.wrong) = LOWER(?2) OR LOWER(e.correct) = LOWER(?3)
                    OR (LENGTH(?2) > 7 AND INSTR(LOWER(a.answer), LOWER(?2)) > 0)))",
-    )?;
+        kinds = db::FREE_KINDS_SQL
+    ))?;
     let rows = stmt.query_map(params![now - WINDOW_SECS, BATCH as i64], |r| {
         Ok(Source {
             repeated: false,

@@ -113,15 +113,13 @@ struct DeutschTrainerApp: App {
                 Divider()
 
                 goButton(.schreiben, key: "3")
-                goButton(.gespraech, key: "4")
-                goButton(.lesen, key: "5")
-                goButton(.translate, key: "6")
+                goButton(.translate, key: "4")
 
                 Divider()
 
-                goButton(.lehrplan, key: "7")
-                goButton(.wortschatz, key: "8")
-                goButton(.fehler, key: "9")
+                goButton(.lehrplan, key: "5")
+                goButton(.wortschatz, key: "6")
+                goButton(.fehler, key: "7")
             }
         }
     }

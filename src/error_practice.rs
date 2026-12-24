@@ -1794,15 +1794,15 @@ mod tests {
         let old = now - WINDOW_SECS - 60;
 
         // Collects only free-production errors (excluding noise tags) and improvements/comparisons in the last 14 days.
-        let a_write = db::insert_attempt(&conn, "write", 1, None, "x", &json!({}), false, now - 100).unwrap();
-        db::insert_error(&conn, a_write, "v2-vorfeld", "ich gehe", "gehe ich", "Verb auf Pos 2", now - 100).unwrap();
+        let a_first = db::insert_attempt(&conn, "talk", 1, None, "x", &json!({}), false, now - 100).unwrap();
+        db::insert_error(&conn, a_first, "v2-vorfeld", "ich gehe", "gehe ich", "Verb auf Pos 2", now - 100).unwrap();
         for bad_tag in ["rechtschreibung", "kommasetzung", "gross-klein", "bedeutung"] {
-            db::insert_error(&conn, a_write, bad_tag, "a", "b", "x", now - 100).unwrap();
+            db::insert_error(&conn, a_first, bad_tag, "a", "b", "x", now - 100).unwrap();
         }
         let a_talk = db::insert_attempt(&conn, "talk", 1, None, "x", &json!({}), false, now - 90).unwrap();
         db::insert_error(&conn, a_talk, "wortwahl", "Argument", "Streit", "falscher Freund", now - 90).unwrap();
         let fb_sent = json!({ "improvements": [{ "original": "ohne Problem", "better": "einwandfrei", "why": "idiomatischer" }] });
-        let _ = ai::record_feedback(&conn, "sentence", 1, None, "x", &fb_sent, &[], now - 80).unwrap();
+        let _ = ai::record_feedback(&conn, "talk", 3, None, "x", &fb_sent, &[], now - 80).unwrap();
         let fb_tr = json!({ "comparison": [{ "learner": "Sport machen", "original": "Sport treiben", "note": "feste Verbindung" }] });
         let _ = ai::record_feedback(&conn, "translate", 1, None, "x", &fb_tr, &[], now - 75).unwrap();
         for kind in ["bank", "form", "repair"] {
@@ -1810,7 +1810,7 @@ mod tests {
             db::insert_error(&conn, a, "kasus-artikel", "der", "den", "Akk", now - 70).unwrap();
             db::store_improvements(&conn, a, &fb_sent, now - 70).unwrap();
         }
-        let a_old = db::insert_attempt(&conn, "write", 2, None, "x", &fb_sent, false, old).unwrap();
+        let a_old = db::insert_attempt(&conn, "talk", 2, None, "x", &fb_sent, false, old).unwrap();
         db::insert_error(&conn, a_old, "verbletzt", "a", "b", "x", old).unwrap();
         db::store_improvements(&conn, a_old, &fb_sent, old).unwrap();
 
@@ -1828,14 +1828,14 @@ mod tests {
         // Uncapped curation + overlap reinforcement (case-insensitive key, deduplicating picks, linking target_id, refreshing window).
         let conn2 = db::open(":memory:").unwrap();
         let older = now - 10 * 86_400;
-        let a0 = db::insert_attempt(&conn2, "write", 1, None, "x", &json!({}), false, older).unwrap();
+        let a0 = db::insert_attempt(&conn2, "talk", 1, None, "x", &json!({}), false, older).unwrap();
         db::insert_error(&conn2, a0, "v2-vorfeld", "ich gehe", "gehe ich", "Verb auf Pos 2", older).unwrap();
         let b0 = collect_uncurated(&conn2, &cur, older).unwrap();
         let init = ErrorCuration { picks: vec![CuratedPick { id: b0.items[0].key.clone(), focus: "Verb auf Position 2".into() }], reinforce: vec![] };
         assert_eq!(apply_curation(&conn2, &b0, init, older).unwrap(), 1);
         let old_tid = open_targets(&conn2, None, older).unwrap()[0].id;
 
-        let a = db::insert_attempt(&conn2, "write", 2, None, "x", &json!({}), false, now).unwrap();
+        let a = db::insert_attempt(&conn2, "talk", 2, None, "x", &json!({}), false, now).unwrap();
         let mut first_err_id = 0;
         for i in 0..20 {
             db::insert_error(&conn2, a, "wortwahl", &format!("w{i}"), &format!("r{i}"), "e", now).unwrap();

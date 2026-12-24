@@ -16,18 +16,6 @@ enum UebenFilter: String, CaseIterable, Hashable {
     }
 }
 
-enum SchreibenTab: String, CaseIterable, Hashable {
-    case saetze
-    case texte
-
-    var label: String {
-        switch self {
-        case .saetze: return "Sätze"
-        case .texte: return "Texte"
-        }
-    }
-}
-
 enum LehrplanTab: String, CaseIterable, Hashable {
     case grammatik
     case formen
@@ -58,8 +46,6 @@ enum SidebarArea: String, CaseIterable, Identifiable, Hashable {
     case start
     case ueben
     case schreiben
-    case gespraech
-    case lesen
     case translate
     case lehrplan
     case wortschatz
@@ -73,11 +59,9 @@ enum SidebarArea: String, CaseIterable, Identifiable, Hashable {
         case .start: return "Start"
         case .ueben: return "Üben"
         case .schreiben: return "Schreiben"
-        case .gespraech: return "Gespräch"
-        case .lesen: return "Lesen"
         case .translate: return "Rückübersetzung"
         case .lehrplan: return "Lehrplan"
-        case .wortschatz: return "Eigene Karten"
+        case .wortschatz: return "Ausdrücke"
         case .fehler: return "Fehler"
         case .settings: return "Einstellungen"
         }
@@ -88,8 +72,6 @@ enum SidebarArea: String, CaseIterable, Identifiable, Hashable {
         case .start: return "house"
         case .ueben: return "square.stack.3d.up"
         case .schreiben: return "pencil.line"
-        case .gespraech: return "bubble.left.and.bubble.right"
-        case .lesen: return "book"
         case .translate: return "arrow.left.arrow.right"
         case .lehrplan: return "list.bullet.rectangle"
         case .wortschatz: return "bookmark"
@@ -102,9 +84,7 @@ enum SidebarArea: String, CaseIterable, Identifiable, Hashable {
 enum AppRoute: Equatable, Hashable {
     case start
     case ueben(filter: UebenFilter = .alles, ahead: Bool = false, formSet: String? = nil)
-    case schreiben(tab: SchreibenTab? = nil, writingID: Int64? = nil, sentenceID: Int64? = nil)
-    case gespraech(id: Int64? = nil)
-    case lesen(id: Int64? = nil)
+    case schreiben(id: Int64? = nil)
     case translate(id: Int64? = nil)
     case lehrplan(tab: LehrplanTab = .grammatik, focusItemID: String? = nil)
     case wortschatz
@@ -116,8 +96,6 @@ enum AppRoute: Equatable, Hashable {
         case .start: return .start
         case .ueben: return .ueben
         case .schreiben: return .schreiben
-        case .gespraech: return .gespraech
-        case .lesen: return .lesen
         case .translate: return .translate
         case .lehrplan: return .lehrplan
         case .wortschatz: return .wortschatz
@@ -136,25 +114,6 @@ struct ToastMessage: Identifiable {
     let id = UUID()
     let text: String
     let action: ToastAction?
-}
-
-struct SavedWriteDraft: Codable, Equatable {
-    var level: String
-    var cefr: String
-    var title: String
-    var task: String
-    var source: String
-    var words: [Int]
-    var phrases: [WritingPhrase]
-    var text: String
-}
-
-struct SavedSentenceDraft: Codable, Equatable {
-    var id: Int64?
-    var cefr: String
-    var task: SentenceTaskSpec
-    var text: String
-    var retried: Bool
 }
 
 @MainActor
@@ -196,10 +155,9 @@ final class AppModel: ObservableObject {
     @Published var chatgptRefreshToken = UUID()
 
     // Non-reactive settings mirror and lightweight stale-while-revalidate view caches.
-    var articlesCacheDay: String?
-    var articlesCache: ArticleFeed?
     var cachedStats: StatsResponse?
     var cachedLevel: LevelResponse?
+    var cachedDaily: DailySentences?
     var cachedCurriculum: [CurriculumItem]?
     var cachedFormSets: [FormSetSummary]?
     var cachedVocab: [VocabCard]?
@@ -213,10 +171,6 @@ final class AppModel: ObservableObject {
     // Active view keyboard & undo hooks
     var keyHandler: ((NSEvent) -> Bool)?
     var undoAction: (@MainActor () -> Void)?
-
-    // Persisted drafts (mirroring original localStorage keys)
-    static let writeDraftKey = "schreiben-entwurf"
-    static let sentenceDraftKey = "schreiben-satz-entwurf"
 
     private var started = false
     private var toastDismissTask: Task<Void, Never>?
@@ -276,11 +230,7 @@ final class AppModel: ObservableObject {
         switch area {
         case .start: navigate(to: .start)
         case .ueben: navigate(to: .ueben())
-        case .schreiben:
-            let hasDraft = loadWriteDraft() != nil
-            navigate(to: .schreiben(tab: hasDraft ? .texte : .saetze))
-        case .gespraech: navigate(to: .gespraech())
-        case .lesen: navigate(to: .lesen())
+        case .schreiben: navigate(to: .schreiben())
         case .translate: navigate(to: .translate())
         case .lehrplan: navigate(to: .lehrplan())
         case .wortschatz: navigate(to: .wortschatz)
@@ -315,6 +265,7 @@ final class AppModel: ObservableObject {
     func clearViewCaches() {
         cachedStats = nil
         cachedLevel = nil
+        cachedDaily = nil
         cachedCurriculum = nil
         cachedFormSets = nil
         cachedVocab = nil
@@ -434,11 +385,6 @@ final class AppModel: ObservableObject {
         vocabStore.isSaved(key: key, de: de)
     }
 
-    func invalidateArticlesCache() {
-        articlesCacheDay = nil
-        articlesCache = nil
-    }
-
     // MARK: - Toasts
 
     func showToast(_ text: String, action: ToastAction? = nil, duration: TimeInterval = 2.4) {
@@ -468,32 +414,6 @@ final class AppModel: ObservableObject {
             UserDefaults.standard.removeObject(forKey: key)
         } else {
             UserDefaults.standard.set(value, forKey: key)
-        }
-    }
-
-    func loadWriteDraft() -> SavedWriteDraft? {
-        guard let data = UserDefaults.standard.data(forKey: Self.writeDraftKey) else { return nil }
-        return try? JSONDecoder().decode(SavedWriteDraft.self, from: data)
-    }
-
-    func saveWriteDraft(_ draft: SavedWriteDraft?) {
-        if let draft, let data = try? JSONEncoder().encode(draft) {
-            UserDefaults.standard.set(data, forKey: Self.writeDraftKey)
-        } else {
-            UserDefaults.standard.removeObject(forKey: Self.writeDraftKey)
-        }
-    }
-
-    func loadSentenceDraft() -> SavedSentenceDraft? {
-        guard let data = UserDefaults.standard.data(forKey: Self.sentenceDraftKey) else { return nil }
-        return try? JSONDecoder().decode(SavedSentenceDraft.self, from: data)
-    }
-
-    func saveSentenceDraft(_ draft: SavedSentenceDraft?) {
-        if let draft, let data = try? JSONEncoder().encode(draft) {
-            UserDefaults.standard.set(data, forKey: Self.sentenceDraftKey)
-        } else {
-            UserDefaults.standard.removeObject(forKey: Self.sentenceDraftKey)
         }
     }
 

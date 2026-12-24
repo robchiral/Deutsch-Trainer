@@ -105,7 +105,7 @@ impl Curriculum {
         self.get(tag)
             .map(|i| i.title.clone())
             .or_else(|| EXTRA_TAGS.iter().find(|(id, _)| *id == tag).map(|(_, t)| t.to_string()))
-            .or_else(|| (tag == "wortschatz").then(|| "Eigene Karten".to_string()))
+            .or_else(|| (tag == "wortschatz").then(|| "Ausdrücke".to_string()))
             .or_else(|| (tag == "idiomatisch").then(|| "Idiomatischer".to_string()))
             .unwrap_or_else(|| tag.to_string())
     }

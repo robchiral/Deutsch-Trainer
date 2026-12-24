@@ -4,20 +4,6 @@ import AppKit
 struct EinstellungenView: View {
     @EnvironmentObject var app: AppModel
 
-    private static let apiProviders: [(id: String, label: String, placeholder: String)] = [
-        ("openai", "OpenAI", "sk-…"),
-        ("gemini", "Gemini", "AIza…"),
-        ("groq", "Groq", "gsk_…"),
-        ("openrouter", "OpenRouter", "sk-or-…"),
-    ]
-
-    private static let aiPracticeOptions: [(String, String)] = [
-        ("off", "Aus"),
-        ("exhausted", "Nach Fehlern"),
-        ("sometimes", "Nach Fehlern + gelegentlich (gut sitzende Themen)"),
-        ("often", "Nach Fehlern + oft (gut sitzende Themen)"),
-    ]
-
     private static let retentionOptions: [Double] = [0.85, 0.88, 0.90, 0.92, 0.95]
     private static let maxIntervalOptions: [(Int, String)] = [
         (90, "3 Monate"), (180, "6 Monate"), (365, "1 Jahr"), (730, "2 Jahre"), (1825, "5 Jahre")
@@ -32,16 +18,11 @@ struct EinstellungenView: View {
 
     // Loaded metadata
     @State private var allLevels: [String] = AppConstants.cefrLevels
-    @State private var articleSources: [ArticleSourceMeta] = []
     @State private var usage: UsageReport?
     @State private var apiKeysStatus: [String: APIKeyStatus] = [:]
     @State private var icloudAvailable = true
     @State private var plan: FsrsStatusResponse?
     @State private var avgReviewsPerDay = 0
-    @State private var chatgpt: ChatGptStatusResponse = ChatGptStatusResponse(connected: false, registered: false, email: nil, plan: false)
-    @State private var chatgptModels: [ChatGptModelInfo]?
-    @State private var loadingChatGptModels = false
-    @State private var chatgptModelsError: Error?
     @State private var backups: [BackupInfo] = []
     @State private var selectedBackupID: String = ""
 
@@ -49,22 +30,15 @@ struct EinstellungenView: View {
     @State private var newPerDay = 2
     @State private var newFormsPerDay = 10
     @State private var selectedLevels: Set<String> = []
-    @State private var aiInPractice = "sometimes"
     @State private var formsEvery = 6
     @State private var speechRate = 1.0
-    @State private var selectedSources: Set<String> = []
-    @State private var originalSources: [String] = []
 
     @State private var retentionTopic = 0.90
     @State private var retentionForm = 0.90
     @State private var maxIntervalTopic = 365
     @State private var maxIntervalForm = 365
 
-    @State private var modelsText = ""
-    @State private var cardModel = ""
-    @State private var budgetsText = ""
-    @State private var keyInputs: [String: String] = [:]
-    @State private var keysToClear: Set<String> = []
+    @State private var ki = KIDraft()
 
     @State private var backupsKeep = 14
     @State private var icloudBackup = true
@@ -111,7 +85,7 @@ struct EinstellungenView: View {
                         .frame(maxWidth: .infinity)
 
                         VStack(spacing: 16) {
-                            kiPanel
+                            KISettingsPanel(draft: $ki, usage: usage, keys: apiKeysStatus)
                             datenPanel
                         }
                         .frame(maxWidth: .infinity)
@@ -120,16 +94,13 @@ struct EinstellungenView: View {
                     VStack(spacing: 16) {
                         lernenPanel
                         wiederholungsplanPanel
-                        kiPanel
+                        KISettingsPanel(draft: $ki, usage: usage, keys: apiKeysStatus)
                         datenPanel
                     }
                 }
             }
         }
         .task { await load() }
-        .onChange(of: app.chatgptRefreshToken) { _, _ in
-            Task { await refreshChatGptStatus() }
-        }
         .alert("Sicherung wiederherstellen?", isPresented: Binding(get: { pendingRestore != nil }, set: { if !$0 { pendingRestore = nil } })) {
             Button("Abbrechen", role: .cancel) { pendingRestore = nil }
             Button("Wiederherstellen", role: .destructive) {
@@ -197,16 +168,6 @@ struct EinstellungenView: View {
                 }
             }
 
-            VStack(alignment: .leading, spacing: 6) {
-                Text("KI-Aufgaben in „Üben“")
-                    .font(Theme.Typography.fieldLabel)
-                    .foregroundStyle(Theme.text)
-                AppDropdown(
-                    options: Self.aiPracticeOptions.map { ($0.0, $0.1) },
-                    selection: $aiInPractice
-                )
-            }
-
             HStack(alignment: .top, spacing: 14) {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Formenrunde in „Üben“")
@@ -236,31 +197,6 @@ struct EinstellungenView: View {
                     )
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-            }
-
-            Divider().overlay(Theme.border)
-
-            SimpleDisclosure(
-                "Artikelquellen für „Lesen“",
-                secondary: "(\(selectedSources.count) von \(articleSources.count))",
-                tintLabel: false
-            ) {
-                LazyVGrid(
-                    columns: [
-                        GridItem(.flexible(), alignment: .leading),
-                        GridItem(.flexible(), alignment: .leading),
-                    ],
-                    alignment: .leading,
-                    spacing: 10
-                ) {
-                    ForEach(articleSources) { src in
-                        Toggle(src.name, isOn: Binding(
-                            get: { selectedSources.contains(src.id) },
-                            set: { on in if on { selectedSources.insert(src.id) } else { selectedSources.remove(src.id) } }
-                        ))
-                        .toggleStyle(AppCheckboxToggleStyle(compact: true))
-                    }
-                }
             }
         }
     }
@@ -382,283 +318,6 @@ struct EinstellungenView: View {
         }
     }
 
-    // MARK: - KI
-
-    private var kiPanel: some View {
-        let savedKeyCount = Self.apiProviders.filter { apiKeysStatus[$0.id]?.set == true }.count
-        let firstModel = modelsText.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.first(where: { !$0.isEmpty }) ?? "—"
-        let usesPlan = modelsText.split(separator: "\n").contains { $0.trimmingCharacters(in: .whitespaces).hasPrefix("chatgpt:") }
-
-        return PanelCard(spacing: 16) {
-            Text("KI")
-                .font(Theme.Typography.panelTitle)
-                .foregroundStyle(Theme.text)
-
-            if chatgpt.connected {
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack(spacing: 4) {
-                        Text("ChatGPT verbunden").foregroundStyle(Theme.text)
-                        if let email = chatgpt.email, !email.isEmpty {
-                            Text("·").foregroundStyle(Theme.muted)
-                            Text(email).fontWeight(.semibold).foregroundStyle(Theme.text)
-                        }
-                        if chatgpt.plan != true {
-                            Text("· Plan nicht freigegeben").foregroundStyle(Theme.bad)
-                        }
-                    }
-                    .font(Theme.Typography.body)
-
-                    HStack(spacing: 5) {
-                        Text("Aktives Modell:").foregroundStyle(Theme.muted)
-                        Text(firstModel).font(Theme.Typography.mono).foregroundStyle(Theme.text)
-                        if chatgpt.plan == true && !usesPlan {
-                            Text("(nicht aus ChatGPT-Plan)").foregroundStyle(Theme.muted)
-                        }
-                    }
-                    .font(Theme.Typography.secondary)
-
-                    HStack(spacing: 8) {
-                        if chatgpt.plan == true {
-                            Button("Modelle wählen") { loadChatGptModels() }
-                                .buttonStyle(AppSecondaryButtonStyle(compact: true))
-                                .disabled(loadingChatGptModels)
-                        } else {
-                            Button("Erneut anmelden") { loginChatGpt() }
-                                .buttonStyle(AppSecondaryButtonStyle(compact: true))
-                        }
-                        Button("Nutzung in ChatGPT") {
-                            if let url = URL(string: "https://chatgpt.com/settings/usage") {
-                                NSWorkspace.shared.open(url)
-                            }
-                        }
-                        .buttonStyle(AppGhostButtonStyle(compact: true))
-
-                        Button("Abmelden") { logoutChatGpt() }
-                            .buttonStyle(AppGhostButtonStyle(compact: true, tint: Theme.muted))
-                    }
-                    .padding(.top, 4)
-
-                    if loadingChatGptModels {
-                        LoadingView("Lade Modelle …")
-                    } else if let chatgptModelsError {
-                        ErrorBanner(chatgptModelsError)
-                    } else if let models = chatgptModels {
-                        if models.isEmpty {
-                            Text("Keine Modelle verfügbar.").font(Theme.Typography.secondary).foregroundStyle(Theme.muted)
-                        } else {
-                            VStack(spacing: 0) {
-                                ForEach(models) { m in
-                                    Divider().overlay(Theme.border)
-                                    HStack(spacing: 8) {
-                                        Text(m.name).font(Theme.Typography.secondary).foregroundStyle(Theme.text)
-                                        Text(m.slug).font(Theme.Typography.mono).foregroundStyle(Theme.muted)
-                                        Spacer()
-                                        Button("Als erstes Modell") {
-                                            promoteChatGptModel(slug: m.slug)
-                                        }
-                                        .buttonStyle(AppSecondaryButtonStyle(compact: true))
-                                    }
-                                    .padding(.vertical, 6)
-                                }
-                            }
-                            .padding(.top, 4)
-                        }
-                    }
-                }
-            } else {
-                VStack(alignment: .leading, spacing: 10) {
-                    Text("ChatGPT Plus/Pro statt API-Schlüssel verwenden.")
-                        .font(Theme.Typography.secondary)
-                        .foregroundStyle(Theme.muted)
-                    Button("Mit ChatGPT anmelden") { loginChatGpt() }
-                        .buttonStyle(AppPrimaryButtonStyle())
-                }
-            }
-
-            Divider().overlay(Theme.border)
-
-            SimpleDisclosure(
-                "API-Schlüssel",
-                secondary: "(\(savedKeyCount > 0 ? "\(savedKeyCount) gespeichert" : "keiner"))",
-                tintLabel: false
-            ) {
-                VStack(alignment: .leading, spacing: 10) {
-                    ForEach(Self.apiProviders, id: \.id) { prov in
-                        let st = apiKeysStatus[prov.id]
-                        let clearing = keysToClear.contains(prov.id)
-                        let ph = clearing ? "Wird beim Speichern entfernt" : (st?.set == true ? "Gespeichert (\(st?.hint ?? "…"))" : prov.placeholder)
-                        HStack(spacing: 10) {
-                            Text(prov.label)
-                                .font(Theme.Typography.fieldLabel)
-                                .foregroundStyle(Theme.text)
-                                .frame(width: 84, alignment: .leading)
-                            SecureField(ph, text: Binding(
-                                get: { keyInputs[prov.id] ?? "" },
-                                set: { val in
-                                    keyInputs[prov.id] = val
-                                    if !val.isEmpty { keysToClear.remove(prov.id) }
-                                }
-                            ))
-                            .textFieldStyle(AppTextFieldStyle())
-                            if st?.set == true {
-                                Button(clearing ? "Behalten" : "Entfernen") {
-                                    if clearing {
-                                        keysToClear.remove(prov.id)
-                                    } else {
-                                        keysToClear.insert(prov.id)
-                                        keyInputs[prov.id] = ""
-                                    }
-                                }
-                                .buttonStyle(AppGhostButtonStyle(compact: true))
-                                .frame(minWidth: 76, alignment: .trailing)
-                            }
-                        }
-                    }
-                    Text("Lokal in api-keys.json gespeichert (nicht in Sicherungen).")
-                        .font(Theme.Typography.caption)
-                        .foregroundStyle(Theme.muted)
-                        .padding(.top, 2)
-                }
-            }
-
-            Divider().overlay(Theme.border)
-
-            SimpleDisclosure("Modelle und Tagesbudgets", tintLabel: false) {
-                VStack(alignment: .leading, spacing: 14) {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("Modelle (eins pro Zeile, Reihenfolge = Priorität)")
-                            .font(Theme.Typography.fieldLabel)
-                            .foregroundStyle(Theme.text)
-                        StyledTextEditor(
-                            text: $modelsText,
-                            minHeight: 96,
-                            fontSize: 13,
-                            monospaced: true,
-                            submitOnCmdEnter: false
-                        )
-                        Text("anbieter:modell, optional #reasoning=medium")
-                            .font(Theme.Typography.caption)
-                            .foregroundStyle(Theme.muted)
-                    }
-
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("Modell für automatische Karten und Drei Sätze")
-                            .font(Theme.Typography.fieldLabel)
-                            .foregroundStyle(Theme.text)
-                        TextField("", text: $cardModel)
-                            .textFieldStyle(AppTextFieldStyle())
-                    }
-
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("Token-Budgets pro Tag")
-                            .font(Theme.Typography.fieldLabel)
-                            .foregroundStyle(Theme.text)
-                        StyledTextEditor(
-                            text: $budgetsText,
-                            minHeight: 56,
-                            fontSize: 13,
-                            monospaced: true,
-                            submitOnCmdEnter: false
-                        )
-                        Text("z. B. openai = 950000")
-                            .font(Theme.Typography.caption)
-                            .foregroundStyle(Theme.muted)
-                    }
-                }
-            }
-
-            Divider().overlay(Theme.border)
-
-            SimpleDisclosure("Nutzung heute", tintLabel: false) {
-                usageView
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var usageView: some View {
-        if let u = usage {
-            let budgetFor: (String) -> UsageBudgetRow? = { m in
-                u.budgets.first { m == $0.key || m.hasPrefix("\($0.key):") }
-            }
-            let modelRows = u.models.map { ($0.model, $0.requests, $0.tokens, budgetFor($0.model)) }
-            let extraBudgets = u.budgets.filter { b in !modelRows.contains(where: { $0.3?.key == b.key }) }
-                .map { ($0.key, 0, 0, Optional($0)) }
-            let allRows = modelRows + extraBudgets
-
-            VStack(alignment: .leading, spacing: 8) {
-                if allRows.isEmpty {
-                    Text("Heute noch keine Anfragen.")
-                        .font(Theme.Typography.secondary)
-                        .foregroundStyle(Theme.muted)
-                } else {
-                    VStack(spacing: 0) {
-                        HStack(spacing: 8) {
-                            Text("Modell")
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                            Text("Anfragen")
-                                .frame(width: 64, alignment: .trailing)
-                            Text("Tokens")
-                                .frame(width: 78, alignment: .trailing)
-                            Text("Tagesbudget")
-                                .frame(width: 112, alignment: .trailing)
-                        }
-                        .font(Theme.Typography.captionSemibold)
-                        .foregroundStyle(Theme.muted)
-                        .padding(.bottom, 6)
-
-                        ForEach(Array(allRows.enumerated()), id: \.offset) { _, r in
-                            Divider().overlay(Theme.border)
-                            HStack(spacing: 8) {
-                                Text(r.0)
-                                    .font(Theme.Typography.mono)
-                                    .foregroundStyle(Theme.text)
-                                    .lineLimit(1)
-                                    .truncationMode(.middle)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                Text("\(r.1)")
-                                    .font(Theme.Typography.secondary)
-                                    .foregroundStyle(Theme.text)
-                                    .monospacedDigit()
-                                    .frame(width: 64, alignment: .trailing)
-                                Text(r.2.formatted(.number.locale(Locale(identifier: "de_DE"))))
-                                    .font(Theme.Typography.secondary)
-                                    .foregroundStyle(Theme.text)
-                                    .monospacedDigit()
-                                    .frame(width: 78, alignment: .trailing)
-                                Group {
-                                    if let b = r.3 {
-                                        if b.active {
-                                            Text("\(TextUtilities.sharePercent(b.used, b.budget)) % von \(shortTokens(b.budget))")
-                                                .foregroundStyle(Theme.muted)
-                                        } else {
-                                            Text("aufgebraucht").foregroundStyle(Theme.bad)
-                                        }
-                                    } else {
-                                        Text("")
-                                    }
-                                }
-                                .font(Theme.Typography.secondary)
-                                .monospacedDigit()
-                                .frame(width: 112, alignment: .trailing)
-                            }
-                            .padding(.vertical, 6)
-                        }
-                    }
-                }
-                Text("Reset: Gemini Mitternacht Pazifikzeit, sonst UTC.")
-                    .font(Theme.Typography.caption)
-                    .foregroundStyle(Theme.muted)
-            }
-        }
-    }
-
-    private func shortTokens(_ n: Int) -> String {
-        if n >= 1_000_000 { return String(format: "%.1f Mio.", Double(n) / 1_000_000.0) }
-        if n >= 1_000 { return "\(Int((Double(n) / 1_000.0).rounded()))k" }
-        return "\(n)"
-    }
-
     // MARK: - Daten
 
     private var datenPanel: some View {
@@ -778,11 +437,6 @@ struct EinstellungenView: View {
                 }
             }
             group.addTask { @MainActor in
-                if let cgRes: ChatGptStatusResponse = try? await app.api.get("/api/chatgpt") {
-                    chatgpt = cgRes
-                }
-            }
-            group.addTask { @MainActor in
                 if let bkRes: BackupsListResponse = try? await app.api.get("/api/backups") {
                     backups = bkRes.backups
                     if selectedBackupID.isEmpty || !backups.contains(where: { $0.id == selectedBackupID }) {
@@ -796,7 +450,6 @@ struct EinstellungenView: View {
     private func applySettingsResponse(_ res: SettingsResponse) {
         let s = res.settings
         allLevels = res.levels
-        articleSources = res.article_sources
         usage = res.usage
         apiKeysStatus = res.api_keys
         icloudAvailable = res.icloud_available
@@ -804,32 +457,19 @@ struct EinstellungenView: View {
         newPerDay = s.new_per_day
         newFormsPerDay = s.new_forms_per_day
         selectedLevels = Set(s.levels)
-        aiInPractice = s.ai_in_practice
         formsEvery = s.forms_every
         speechRate = closestOption(s.speech_rate, in: Self.speechRateOptions.map(\.0))
-        selectedSources = Set(s.article_sources)
-        originalSources = s.article_sources
         retentionTopic = closestOption(s.retention_topic, in: Self.retentionOptions)
         retentionForm = closestOption(s.retention_form, in: Self.retentionOptions)
         maxIntervalTopic = s.max_interval_topic
         maxIntervalForm = s.max_interval_form
-        modelsText = s.models.joined(separator: "\n")
-        cardModel = s.card_model
-        budgetsText = s.token_budgets.sorted(by: { $0.key < $1.key }).map { "\($0.key) = \($0.value)" }.joined(separator: "\n")
+        ki = KIDraft(s)
         backupsKeep = s.backups_keep
         icloudBackup = s.icloud_backup
-        keyInputs = [:]
-        keysToClear = []
     }
 
     private func closestOption(_ val: Double, in list: [Double]) -> Double {
         list.min(by: { abs($0 - val) < abs($1 - val) }) ?? val
-    }
-
-    private func refreshChatGptStatus() async {
-        if let cg: ChatGptStatusResponse = try? await app.api.get("/api/chatgpt") {
-            chatgpt = cg
-        }
     }
 
     private func saveSettings() {
@@ -837,43 +477,25 @@ struct EinstellungenView: View {
         NSApp.keyWindow?.makeFirstResponder(nil)
         saving = true
 
-        let models = modelsText.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-        var budgets: [String: Int] = [:]
-        for line in budgetsText.split(separator: "\n") {
-            let parts = line.split(separator: "=", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
-            if parts.count == 2, !parts[0].isEmpty {
-                let digits = parts[1].replacingOccurrences(of: "[._\\s]", with: "", options: .regularExpression)
-                if let n = Int(digits) { budgets[parts[0]] = n }
-            }
-        }
-        var keyPatch: [String: String] = [:]
-        for p in Self.apiProviders {
-            let val = (keyInputs[p.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            if !val.isEmpty { keyPatch[p.id] = val }
-            else if keysToClear.contains(p.id) { keyPatch[p.id] = "" }
-        }
         let orderedLevels = allLevels.filter { selectedLevels.contains($0) }
-        let orderedSources = articleSources.map(\.id).filter { selectedSources.contains($0) }
-        let sourcesChanged = orderedSources != originalSources
 
         let req = SettingsPutRequest(
             new_per_day: newPerDay,
             new_forms_per_day: newFormsPerDay,
             levels: orderedLevels,
-            models: models,
-            card_model: cardModel.trimmingCharacters(in: .whitespacesAndNewlines),
-            token_budgets: budgets,
+            models: ki.models,
+            card_model: ki.card.spec,
+            token_budgets: ki.budgets,
             retention_topic: retentionTopic,
             retention_form: retentionForm,
             max_interval_topic: maxIntervalTopic,
             max_interval_form: maxIntervalForm,
             forms_every: formsEvery,
-            ai_in_practice: aiInPractice,
+            ai_in_practice: ki.practice,
             speech_rate: speechRate,
-            article_sources: orderedSources,
             backups_keep: backupsKeep,
             icloud_backup: icloudBackup,
-            api_keys: keyPatch.isEmpty ? nil : keyPatch
+            api_keys: ki.keyPatch.isEmpty ? nil : ki.keyPatch
         )
 
         Task {
@@ -881,62 +503,12 @@ struct EinstellungenView: View {
                 let updated: SettingsResponse = try await app.api.put("/api/settings", body: req)
                 applySettingsResponse(updated)
                 app.applySettings(updated.settings)
-                if sourcesChanged { app.invalidateArticlesCache() }
                 app.showToast("Gespeichert")
             } catch {
                 app.showToast(error.localizedDescription, duration: 4.5)
             }
             saving = false
         }
-    }
-
-    private func loginChatGpt() {
-        Task {
-            do {
-                let r: ChatGptLoginResponse = try await app.api.post("/api/chatgpt/login")
-                if let url = URL(string: r.url) {
-                    NSWorkspace.shared.open(url)
-                }
-            } catch {
-                app.showToast(error.localizedDescription, duration: 4.5)
-            }
-        }
-    }
-
-    private func logoutChatGpt() {
-        Task {
-            do {
-                let r: ChatGptLogoutResponse = try await app.api.post("/api/chatgpt/logout")
-                app.showToast(r.revoked == true ? "Abgemeldet" : "Abgemeldet (Widerruf bei OpenAI nicht bestätigt)", duration: 4.0)
-                chatgptModels = nil
-                await refreshChatGptStatus()
-            } catch {
-                app.showToast(error.localizedDescription)
-            }
-        }
-    }
-
-    private func loadChatGptModels() {
-        loadingChatGptModels = true
-        chatgptModelsError = nil
-        Task {
-            do {
-                let r: ChatGptModelsResponse = try await app.api.get("/api/chatgpt/models")
-                chatgptModels = r.models
-            } catch {
-                chatgptModelsError = error
-            }
-            loadingChatGptModels = false
-        }
-    }
-
-    private func promoteChatGptModel(slug: String) {
-        let spec = "chatgpt:\(slug)"
-        let lines = modelsText.split(separator: "\n")
-            .map { $0.trimmingCharacters(in: .whitespaces) }
-            .filter { !$0.isEmpty && $0 != spec }
-        modelsText = ([spec] + lines).joined(separator: "\n")
-        saveSettings()
     }
 
     private func optimizeFsrs(_ kind: String) {
@@ -1004,8 +576,6 @@ struct EinstellungenView: View {
             do {
                 let r = try await run()
                 app.clearViewCaches()
-                app.saveWriteDraft(nil)
-                app.saveSentenceDraft(nil)
                 await app.refreshSavedVocab()
                 await app.loadSettingsMirror()
                 app.scheduleRefreshBadges()
@@ -1024,8 +594,6 @@ struct EinstellungenView: View {
             do {
                 let r: ResetProgressResponse = try await app.api.post("/api/reset")
                 app.clearViewCaches()
-                app.saveWriteDraft(nil)
-                app.saveSentenceDraft(nil)
                 let msg = r.backup.map { "Zurückgesetzt · Sicherung: \($0)" } ?? "Fortschritt zurückgesetzt"
                 app.showToast(msg, duration: 6.0)
                 app.navigate(to: .start)

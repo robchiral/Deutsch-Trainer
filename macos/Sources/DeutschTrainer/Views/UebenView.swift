@@ -590,8 +590,8 @@ struct UebenView: View {
                     .padding(.top, 4)
                 }
 
-                if let daily {
-                    DailySentencesCard(daily: daily)
+                if let daily, daily.state == "ready" || daily.state == "preparing" {
+                    DailySentencesCard(daily: daily, title: "Drei Sätze zum Abschluss")
                 }
 
                 if moreTopics || moreForms {
@@ -620,10 +620,6 @@ struct UebenView: View {
                             .buttonStyle(AppPrimaryButtonStyle())
                         }
                     }
-                }
-
-                if let stats {
-                    AnwendenCard(stats: stats)
                 }
             }
 

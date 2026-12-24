@@ -94,7 +94,7 @@ struct FormRoundView: View {
     }
 
     private func metaLine(_ f: FormItem) -> String {
-        let area = f.auto == true ? "Ausdruck" : (f.set == "wortschatz" ? "Eigene Karten" : "Formen")
+        let area = f.auto == true || f.set == "wortschatz" ? "Ausdruck" : "Formen"
         let state = (f.is_new == true) ? "neu" : ((f.learning == true) ? "Lernschritt" : "Wiederholung")
         return [area, state, TextUtilities.formatDueDays(f.due_days)]
             .compactMap { $0 }
@@ -255,7 +255,7 @@ struct FormRoundView: View {
 
                 if res.archived == true {
                     HStack(spacing: 4) {
-                        Text("Sicher gelernt – aus „Eigene Karten“ ausgesetzt.")
+                        Text("Sicher gelernt – aus „Ausdrücke“ ausgesetzt.")
                             .font(.system(size: 13))
                             .foregroundStyle(Theme.muted)
                         Button("Bearbeiten") { app.navigate(to: .wortschatz) }

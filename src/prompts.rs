@@ -109,244 +109,7 @@ situation, without reusing that sentence or its content words.\n",
     (system, user)
 }
 
-// ---------- free writing ----------
-
-#[derive(Debug, Default, Clone, Serialize, Deserialize)]
-#[serde(default)]
-pub struct WritingPhrase {
-    pub de: String,
-    #[serde(default)]
-    pub id: String,
-}
-
-#[derive(Debug, Default, Clone, Serialize, Deserialize)]
-#[serde(default)]
-pub struct WritingTask {
-    pub title: String,
-    pub task: String,
-    /// Simple, choppy A1–A2 German passage to upgrade (only for level == "rewrite").
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub source: String,
-    /// 3–4 fitting German Redemittel (German only, no English glosses).
-    pub phrases: Vec<WritingPhrase>,
-}
-
-pub fn writing_task(level: &str, topic: &str, candidates: &str, cefr: &str, avoid: &[String]) -> (String, String) {
-    let system = if level == "rewrite" {
-        format!(
-            "Create one German paragraph-rewriting task for a learner upgrading basic A1–A2 prose to natural German at the target CEFR level. {LEARNER}\n\
-- German only; NEVER English, glosses, grammar labels, or length limits in 'task'.\n\
-- 'title': concrete German title (3–5 words). Adult, varied everyday, workplace, or opinion topics.\n\
-- 'task': one crisp German target-register cue (≤12 words; vary register across tasks), e.g. \
-\"Sachlich und knapp formulieren (z. B. E-Mail oder Beschwerde)\", \"Flüssig und idiomatisch erzählen (Alltagsbericht)\", \
-\"Präzise und zusammenhängend formulieren (Meinung/Kommentar)\".\n\
-- 'source': 9–13 GRAMMATICALLY CORRECT A1–A2 German sentences (~110–160 words) forming one coherent mini-passage with plenty \
-of room to condense and elevate: flat, choppy SVO main clauses, repeated sentence starts ('Ich …', 'Es …', 'Das …'), \
-repetitive connectors ('und', 'aber', 'dann', 'weil', 'deshalb', 'auch'), generic verbs ('machen', 'haben', 'sein', 'geben', \
-'sagen', 'gut/schlecht finden'), wordy circumlocutions, and slight repetition of ideas/nouns. NEVER include grammar or \
-spelling errors — it must be correct basic A1–A2 German, not broken German or a caricature.\n\
-- 'phrases': 3–4 subtle, optional German base-form Redemittel at the target CEFR level (1–3 words each, infinitive/base form) that point to \
-the highest-impact upgrades without writing clauses or giving the rewrite away: e.g. 1–2 cohesive connectors/prepositions \
-('zumal', 'weshalb', 'dennoch', 'allerdings', 'statt … zu', 'angesichts', 'während') and 2 concise base verbs, collocations, \
-or adverbials ('bislang', 'eintreffen', 'in Kauf nehmen', 'sich herausstellen', 'auf Dauer'). Prefer fitting CANDIDATES \
-keeping their id; otherwise invent fitting ones with id \"\". NEVER give full clauses, pre-conjugated forms, or ready-made \
-answer fragments.\n\
-JSON only: {{\"title\": \"short title\", \"task\": \"register cue\", \"source\": \"9–13 simple sentences\", \"phrases\": [{{\"de\": \"...\", \"id\": \"...\"}}]}}"
-        )
-    } else {
-        let kind = if level == "guided" {
-            "guided task (~60–100 words): concrete situation, addressee (e-mail/message/post), purpose, 2–3 keyword points"
-        } else {
-            "open task (~120–180 words): a question to discuss or experience to tell, no content points"
-        };
-        format!(
-            "Write one German writing task at the target CEFR level: {kind}. Clear German; no model sentences or length limits in 'task'. {LEARNER}\n\
-'phrases': 3–4 natural German Redemittel/collocations/idioms for this task at the target CEFR level (strictly German, NO English). \
-Prefer fitting CANDIDATES keeping their id; otherwise invent fitting ones with id \"\".\n\
-JSON only: {{\"title\": \"short title\", \"task\": \"1–3 sentences\", \"phrases\": [{{\"de\": \"...\", \"id\": \"...\"}}]}}"
-        )
-    };
-    let mut user = format!("Topic: {topic}\nLevel: {cefr}\n\nCANDIDATES (id | German):\n{candidates}");
-    if !avoid.is_empty() {
-        user.push_str("\n\nAvoid repeating recent titles:\n");
-        for a in avoid.iter().take(10) {
-            user.push_str(&format!("- {a}\n"));
-        }
-    }
-    (system, user)
-}
-
-#[derive(Debug, Default, Serialize, Deserialize)]
-#[serde(default)]
-pub struct WritingFeedback {
-    pub corrected: String,
-    pub errors: Vec<ErrorItem>,
-    pub improvements: Vec<Improvement>,
-    pub comment: String,
-    /// Ids of suggested phrases the learner used correctly.
-    pub used: Vec<String>,
-    /// Compact cohesive model rewrite at target CEFR (populated for level == "rewrite").
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub model: String,
-}
-
-pub fn writing_grade(task: &str, text: &str, phrases: &str, tags: &str, cefr: &str) -> (String, String) {
-    let prefix = grading_prefix(tags);
-    let system = format!(
-        "{prefix}Task: grade a free German text.\n\
-- {CORRECTION_RULES}\n\
-- 'improvements': ≤3 meaningful upgrades making correct passages more natural/idiomatic (replace stiff or English-shaped \
-phrasing with authentic German idioms/collocations): original, better, why. [] if already natural.\n\
-- 'comment': 1–2 sentences on content, flow and clarity.\n\
-- 'used': ids of SUGGESTED PHRASES used correctly.\n\
-JSON only, keys in order: {{\"corrected\": \"...\", \"errors\": [{{\"wrong\": \"...\", \"right\": \"...\", \
-\"tag\": \"...\", \"explanation\": \"...\"}}], \"improvements\": [{{\"original\": \"...\", \"better\": \"...\", \
-\"why\": \"...\"}}], \"comment\": \"...\", \"used\": [\"...\"]}}"
-    );
-    (system, format!("Level: {cefr} (match improvements to this level)\nTask: {task}\n\nSUGGESTED PHRASES (id | German):\n{phrases}\n\nText:\n{text}"))
-}
-
-pub fn writing_rewrite_grade(task: &str, source: &str, text: &str, phrases: &str, tags: &str, cefr: &str) -> (String, String) {
-    let prefix = grading_prefix(tags);
-    let system = format!(
-        "{prefix}Task: grade a paragraph rewrite from choppy A1–A2 German into natural German at the target CEFR level.\n\
-- {CORRECTION_RULES}\n\
-- 'improvements': ≤4 highest-impact upgrades for already-correct parts — prioritize combining choppy clauses, eliminating \
-repetition/wordiness, replacing generic verbs, and elevating phrasing that stayed too close to the simple A1–A2 original or \
-still sounds stiff/English-shaped compared to natural German at the target CEFR level: original, better, why. [] if already natural and idiomatic.\n\
-- 'comment': 1–2 sentences on how well the rewrite elevated flow, conciseness, and register (Redemittel are optional — never \
-penalize omitting them if the phrasing is natural); explicitly note if any key fact from the original passage was dropped or changed.\n\
-- 'used': ids of SUGGESTED PHRASES used correctly.\n\
-- 'model': one cohesive, idiomatic rewrite of the entire original passage at the target CEFR level (1 tight paragraph preserving every key fact, \
-matching the target register — German prose only, no commentary).\n\
-JSON only, keys in order: {{\"corrected\": \"...\", \"errors\": [{{\"wrong\": \"...\", \"right\": \"...\", \
-\"tag\": \"...\", \"explanation\": \"...\"}}], \"improvements\": [{{\"original\": \"...\", \"better\": \"...\", \
-\"why\": \"...\"}}], \"comment\": \"...\", \"used\": [\"...\"], \"model\": \"...\"}}"
-    );
-    (
-        system,
-        format!(
-            "Level: {cefr}\nTarget register: {task}\n\nORIGINAL SIMPLE PASSAGE (A1–A2):\n{source}\n\nSUGGESTED PHRASES (id | German):\n{phrases}\n\nLearner rewrite:\n{text}"
-        ),
-    )
-}
-
-// ---------- sentence practice (Schreiben → Sätze) ----------
-
-pub const SENTENCE_KINDS: [&str; 3] = ["ausdruck", "anfang", "reaktion"];
-
-#[derive(Debug, Default, Clone, Serialize, Deserialize)]
-#[serde(default)]
-pub struct SentenceTask {
-    /// "ausdruck" | "anfang" | "reaktion" (legacy rows may also contain "bausteine" | "umschreiben")
-    pub kind: String,
-    /// Short German title (3–5 words) for the header and history list.
-    pub title: String,
-    /// German context, situation, continuation angle, or message.
-    pub prompt: String,
-    /// Authentic German sentence opener (only for "anfang", without trailing ellipsis).
-    pub starter: String,
-    /// Legacy A1–A2 source passage (kept for older saved "umschreiben" rows).
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub source: String,
-    /// 2–3 German idioms, collocations, or optional Redemittel (strictly German, never English).
-    pub chunks: Vec<String>,
-    /// Target sentence range, e.g. [2, 3] or [2, 4].
-    pub sentences: [u32; 2],
-}
-
-#[derive(Debug, Default, Serialize, Deserialize)]
-#[serde(default)]
-pub struct SentenceFeedback {
-    pub corrected: String,
-    pub errors: Vec<ErrorItem>,
-    pub improvements: Vec<Improvement>,
-    pub comment: String,
-    /// Legacy model rewrite field (kept for older saved "umschreiben" rows).
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub model: String,
-}
-
-pub fn sentence_task(kind: &str, topic: &str, cefr: &str, inspiration: &[String], avoid: &[String]) -> (String, String) {
-    let (spec, schema) = match kind {
-        "ausdruck" => (
-            "Type 'ausdruck': 'prompt' = concrete everyday/workplace situation (1–2 German sentences, 15–30 words: \
-who/what is involved + clear tension/angle, without scripting the answer); 'chunks' = 2–3 idiomatic German \
-expressions, collocations, connectors, or Funktionsverbgefüge at the target CEFR level fitting that scene together. 'starter' = \"\".",
-            r#"{"kind": "ausdruck", "title": "...", "prompt": "...", "starter": "", "chunks": ["..."]}"#,
-        ),
-        "anfang" => (
-            "Type 'anfang': 'prompt' = concrete everyday/workplace situation (1–2 German sentences, 15–35 words: \
-who/what happened + brief open direction, without prescribing specific arguments or wording) so the learner immediately knows \
-what to write about; 'starter' = 1 authentic German opening (5–12 words, NO trailing \"...\"/\"…\"/\".\") fitting straight \
-into that situation and stopping at a natural clause boundary (e.g. \"Im Nachhinein wäre es wohl klüger gewesen,\" or \
-\"Je länger ich darüber nachdenke, desto klarer wird mir, dass\"). 'chunks' = [].",
-            r#"{"kind": "anfang", "title": "...", "prompt": "...", "starter": "...", "chunks": []}"#,
-        ),
-        _ => (
-            "Type 'reaktion': 'prompt' = who speaks/writes + a realistic 2-sentence German message/remark with a clear dilemma, \
-disagreement or question (e.g. 'Ein Freund schreibt: „…“' / 'Im Team meint jemand: „…“'); 'chunks' = 2–3 optional German \
-Redemittel at the target CEFR level for a nuanced reply. 'starter' = \"\".",
-            r#"{"kind": "reaktion", "title": "...", "prompt": "...", "starter": "", "chunks": ["..."]}"#,
-        ),
-    };
-    let system = format!(
-        "Create one 100% monolingual German short-writing task (2–4 sentences) so the learner thinks directly in German chunks. {LEARNER}\n\
-- Natural, authentic German only; NEVER English, glosses, grammar labels, awkward phrasing, or length limits in 'prompt'.\n\
-- 'title': concrete German title (3–5 words). Adult, varied everyday/workplace topics.\n\
-- Give enough situational context to start easily, never so much that it writes the answer for the learner.\n\
-- {spec}\n\
-JSON only: {schema}"
-    );
-    let mut user = format!("Topic: {topic}\nLevel: {cefr}");
-    if !inspiration.is_empty() && matches!(kind, "ausdruck" | "reaktion") {
-        user.push_str(&format!("\nOptional inspiration (use 1–2 only if natural): {}", inspiration.join(" | ")));
-    }
-    if !avoid.is_empty() {
-        user.push_str("\nAvoid echoing recent tasks:\n");
-        for a in avoid.iter().take(12) {
-            let short: String = a.chars().take(90).collect();
-            user.push_str(&format!("- {short}\n"));
-        }
-    }
-    (system, user)
-}
-
-pub fn sentence_grade(task: &SentenceTask, answer: &str, cefr: &str, tags: &str) -> (String, String) {
-    let prefix = grading_prefix(tags);
-    let task_desc = match task.kind.as_str() {
-        "ausdruck" => format!("Ausdrücke – use [{}] for: {}", task.chunks.join(", "), task.prompt),
-        "anfang" => format!(
-            "Satzanfang – continue \"{}\"{}",
-            task.starter,
-            if task.prompt.is_empty() { String::new() } else { format!(" (situation: {})", task.prompt) }
-        ),
-        "bausteine" => format!(
-            "Bausteine – weave [{}] (inflect as needed){}",
-            task.chunks.join(" · "),
-            if task.prompt.is_empty() { String::new() } else { format!(" for: {}", task.prompt) }
-        ),
-        _ => format!(
-            "Kurzreaktion – reply to: {} (optional Redemittel: {})",
-            task.prompt,
-            task.chunks.join(", ")
-        ),
-    };
-    let system = format!(
-        "{prefix}Task: grade a short German response.\n\
-- {CORRECTION_RULES}\n\
-- 'improvements': ≤3 meaningful upgrades for already-correct parts (more natural, cohesive or idiomatic German; replace \
-stiff or English-shaped phrasing): original, better, why. [] if already natural.\n\
-- 'comment': 1–2 sentences on flow and use of target expressions/chunks (note missing required items; Kurzreaktion \
-Redemittel are optional).\n\
-JSON only, keys in order: {{\"corrected\": \"...\", \"errors\": [{{\"wrong\": \"...\", \"right\": \"...\", \
-\"tag\": \"...\", \"explanation\": \"...\"}}], \"improvements\": [{{\"original\": \"...\", \"better\": \"...\", \
-\"why\": \"...\"}}], \"comment\": \"...\"}}"
-    );
-    (system, format!("Level: {cefr}\nTask: {task_desc}\n\nAnswer:\n{answer}"))
-}
-
-// ---------- conversation (role play) ----------
+// ---------- writing (short written conversations) ----------
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -369,7 +132,7 @@ pub struct TalkCheck {
     pub better: String,
 }
 
-/// How a Gespräch message is checked – the same in a turn and in a recheck.
+/// How a message is checked – the same in a turn and in a recheck.
 fn talk_check_rules() -> String {
     format!(
         "Check the learner's last message (spoken style ok; real errors only):\n- {CORRECTION_RULES}\n\
@@ -381,7 +144,7 @@ pub fn talk_turn(scenario: &str, role: &str, cefr: &str, history: &str, message:
     let prefix = grading_prefix(tags);
     let check = talk_check_rules();
     let system = format!(
-        "{prefix}Task: role-play in German with the learner AND separately check their last message.\n\
+        "{prefix}Task: hold a written conversation in German with the learner AND separately check their last message.\n\
 - 'reply': stay strictly in partner role (NOT as a teacher); natural spoken German matching the target level, 1–3 short sentences; react and keep the dialogue going. Never correct or comment on errors in 'reply'.\n\
 - {check}\n\
 JSON only, keys in order: {{\"reply\": \"...\", \"corrected\": \"...\", \"errors\": [{{\"wrong\": \"...\", \
@@ -394,7 +157,7 @@ pub fn talk_check(scenario: &str, role: &str, cefr: &str, history: &str, message
     let prefix = grading_prefix(tags);
     let check = talk_check_rules();
     let system = format!(
-        "{prefix}Task: check the learner's message in a German role-play.\n\
+        "{prefix}Task: check the learner's message in a German conversation.\n\
 - {check}\n\
 JSON only, keys in order: {{\"corrected\": \"...\", \"errors\": [{{\"wrong\": \"...\", \"right\": \"...\", \
 \"tag\": \"...\", \"explanation\": \"...\"}}], \"better\": \"...\"}}"
@@ -402,16 +165,14 @@ JSON only, keys in order: {{\"corrected\": \"...\", \"errors\": [{{\"wrong\": \"
     (system, format!("Role-play scenario: {scenario}\nPartner role: {role}\nLevel: {cefr}\n\nHistory:\n{history}\n\nLast message:\n{message}"))
 }
 
-/// A generated or custom role-play conversation setup.
+/// What a conversation is about: a prepared question or the learner's own topic.
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TalkSetup {
     pub title: String,
-    /// One German sentence setting the scene for the learner (shown above the chat).
-    #[serde(default)]
+    /// One German sentence setting the scene (shown above the chat; empty if the opening says it all).
     pub context: String,
-    /// Legacy English scenario description (still read for older saved conversations).
-    #[serde(default)]
+    /// Scene or task of conversations from older versions.
     pub scenario: String,
     /// Who the partner is.
     pub role: String,
@@ -419,39 +180,53 @@ pub struct TalkSetup {
 }
 
 impl TalkSetup {
-    /// Scene description passed to grading/turn prompts (prefers German `context`, falls back to legacy `scenario`).
+    /// Scene description for the prompts.
     pub fn scene(&self) -> &str {
-        if !self.context.is_empty() { &self.context } else { &self.scenario }
+        [&self.context, &self.scenario, &self.title].into_iter().find(|s| !s.is_empty()).map_or("", |s| s)
     }
 }
 
-pub fn talk_open(category: &str, topic: &str, cefr: &str, avoid: &[String]) -> (String, String) {
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TalkQuestions {
+    pub questions: Vec<TalkSetup>,
+}
+
+fn avoid_block(avoid: &[String]) -> String {
+    if avoid.is_empty() { String::new() } else { format!("\nAlready used – choose clearly different topics:\n- {}", avoid.join("\n- ")) }
+}
+
+/// The questions waiting on the Schreiben page: each must be answerable straight away in two or three sentences.
+pub fn talk_questions(n: usize, themes: &[&str], cefr: &str, avoid: &[String]) -> (String, String) {
     let system = format!(
-        "Set up a realistic German role-play (learner plays themself). {LEARNER}\n\
-- 'title': concrete German title (≤5 words).\n\
-- 'context': 1 short German sentence (12–22 words) giving the learner the concrete situation and their goal/perspective \
-(enough to jump straight in, without scripting their reply).\n\
-- 'role': whom you play (short German label, e.g. 'Kollegin Sabine', 'Vermieter Herr Schulz').\n\
-- 'opening': your first German line (matching the target CEFR level, 1–2 natural sentences, du/Sie matching the role, inviting a reply).\n\
+        "Write chat messages from different German-speaking people to the learner. Each one opens a short written conversation; \
+the learner plays themself. {LEARNER}\n\
+- 'opening': 1–2 natural sentences (max. 35 words) that end in exactly ONE concrete question. The learner must be able to answer in 2–3 \
+sentences right away: no research, no special knowledge, no invented backstory about the learner (never claim what they did, own, \
+planned or work as), no yes/no question, no 'Wie geht's'.\n\
+- The message itself contains everything needed to answer. Give the writer a small, specific detail or opinion of their own to react to.\n\
+- Vary them: the learner's own everyday life or experience; an opinion or recommendation; a small practical matter (a plan, a request, \
+a minor problem with a colleague, neighbour or company).\n\
+- du/Sie fits the relationship.\n\
+- 'title': concrete topic, max. 4 German words. 'role': who writes, short German label with a name ('Kollegin Sabine').\n\
+- 'context': one short German sentence ONLY if the message is unclear without it, else \"\".\n\
+JSON only: {{\"questions\": [{{\"title\": \"...\", \"context\": \"...\", \"role\": \"...\", \"opening\": \"...\"}}]}}"
+    );
+    (system, format!("Level: {cefr}\nNumber of messages: {n}\nThemes (one each): {}{}", themes.join("; "), avoid_block(avoid)))
+}
+
+/// Opens a conversation about the learner's own topic or situation.
+pub fn talk_open(topic: &str, cefr: &str, avoid: &[String]) -> (String, String) {
+    let system = format!(
+        "Open a written German conversation about the learner's topic (learner plays themself). {LEARNER}\n\
+- A situation ('Vermieter wegen der Heizung anrufen') → play the other person in it. A plain topic ('Homeoffice') → play a friend \
+or colleague with a view of their own.\n\
+- 'opening': your first line, 1–2 natural sentences ending in ONE concrete question answerable in 2–3 sentences; du/Sie fits the role.\n\
+- 'title': concrete German title (≤5 words). 'role': whom you play (short German label, e.g. 'Vermieter Herr Schulz').\n\
+- 'context': one short German sentence with the situation and the learner's goal; \"\" for a plain topic.\n\
 JSON only: {{\"title\": \"...\", \"context\": \"...\", \"role\": \"...\", \"opening\": \"...\"}}"
     );
-    let mut user = format!("Level: {cefr}");
-    if !category.is_empty() {
-        user.push_str(&format!("\nCategory: {category}"));
-    }
-    if !topic.is_empty() {
-        user.push_str(&format!("\nTopic / situation: {topic}"));
-    }
-    if category.is_empty() && topic.is_empty() {
-        user.push_str("\nPick a varied adult everyday or workplace situation.");
-    }
-    if !avoid.is_empty() {
-        user.push_str("\nAvoid repeating recent titles:\n");
-        for a in avoid.iter().take(10) {
-            user.push_str(&format!("- {a}\n"));
-        }
-    }
-    (system, user)
+    (system, format!("Level: {cefr}\nTopic / situation: {topic}{}", avoid_block(avoid)))
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -468,7 +243,7 @@ pub struct TalkSummary {
 pub fn talk_summary(scenario: &str, cefr: &str, history: &str, corrections: &str) -> (String, String) {
     let lang = EXPLAIN_LANG;
     let system = format!(
-        "Review a German role-play. {LEARNER}\n\
+        "Review a written German conversation. {LEARNER}\n\
 'summary': 2–3 honest, encouraging sentences on content, fluency and accuracy.\n\
 'focus': 2–3 concrete short sentences to work on, based on CORRECTIONS (recurring patterns first, naming the rule; if few, focus on fluency/range).\n\
 'phrases': 4–6 useful German phrases at the target CEFR level for this scene that the learner didn't use: 'de' (phrase), 'en' ({CUE_RULE}), {GAP_RULE}\n\
@@ -512,9 +287,9 @@ JSON only: {{\"summary\": \"...\", \"domains\": [{{\"id\": \"...\", \"level\": \
     (system, format!("Domains (id: description):\n{domains}\n\nEvidence:\n{evidence}"))
 }
 
-// ---------- reading ----------
+// ---------- custom cards ----------
 
-/// One custom study card: looked up while reading (Lesen) or saved from feedback ("+ Karte").
+/// One custom study card saved from feedback ("+ Karte").
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PhraseCard {
@@ -529,40 +304,24 @@ pub struct PhraseCard {
     pub antworten: Vec<String>,
 }
 
-/// Cue rule shared by Lesen lookups/phrases, Gespräch phrases, and feedback cards: prefer plain German,
+/// Cue rule shared by the phrases of a summary and feedback cards: prefer plain German,
 /// falling back to English only when a German paraphrase would leak the answer or stay ambiguous.
 const CUE_RULE: &str = "concise plain German paraphrase in context using different words (never sharing target stems/roots \
 or grammar rule names; add at most '(Redewendung)' / '(gehoben)'); use concise English only if German would leak the \
 answer or leave the intended meaning unclear";
 
-/// Shared sentence/gap rule for active-recall cloze cards (`phrase_card` and `custom_card`).
+/// Sentence/gap rule for active-recall cloze cards.
 const CARD_SATZ_RULE: &str = "NEW natural German sentence (8–15 words; don't copy the source) with 1–2 ___ for the target ONLY. \
 Keep concrete fillers of jmdm./jmdn./etw. visible in 'satz' – use 2 ___ when German splits the expression around an object or pair \
 ('Wir sind dringend ___ eure Hilfe ___.' → 'auf | angewiesen'; 'Die Abteilung ist direkt ___ Vorstand ___.' → 'dem | unterstellt'). \
 NEVER hide unprompted nouns, adjectives, or names inside ___ – 'en' + 'satz' alone must uniquely force every word in 'antworten'.";
-
-/// Lesen lookup: explains a word or expression in context and builds a fresh cloze card for it.
-pub fn phrase_card(phrase: &str, sentence: &str) -> (String, String) {
-    let lang = EXPLAIN_LANG;
-    let system = format!(
-        "Explain a German expression from a text and build one active-recall cloze card. {LEARNER}\n\
-- 'de': dictionary form; include full fixed phrase/collocation/verb+preposition ('Rolle' in 'eine große Rolle spielen' → \
-'eine Rolle spielen'), never a whole clause.\n\
-- 'en': {CUE_RULE}.\n\
-- 'note': ≤25 words in {lang} (usage, register, preposition/case, trap); \"\" if none.\n\
-- 'satz': {CARD_SATZ_RULE}\n\
-- 'antworten': exact gap words (join multiple gaps with ' | '), plus genuine variants.\n\
-JSON only: {{\"de\": \"...\", \"en\": \"...\", \"note\": \"...\", \"satz\": \"...\", \"antworten\": [\"...\"]}}"
-    );
-    (system, format!("Sentence: {sentence}\nExpression: {phrase}"))
-}
 
 /// Feedback "+ Karte": creates an active-recall cloze card for either a grammar/structural concept OR an idiom/wording
 /// upgrade in a fresh sentence, without leaking the target in the cue or hiding unprompted words in the gap.
 pub fn custom_card(wrong: &str, right: &str, sentence: &str, tag: &str, explanation: &str) -> (String, String) {
     let lang = EXPLAIN_LANG;
     let system = format!(
-        "Create one active-recall cloze card ('Eigene Karten') targeting the underlying CONCEPT (grammar rule OR \
+        "Create one active-recall cloze card ('Ausdrücke') targeting the underlying CONCEPT (grammar rule OR \
 idiom/collocation) from feedback. {LEARNER}\n\
 - 'satz': {CARD_SATZ_RULE}\n\
 - NO GIVEAWAYS: NEVER put answer words/stems, prepositions, form hints, or grammar rule names in 'en' or elsewhere in 'satz' \
@@ -749,7 +508,7 @@ pub fn confirm_draft(d: &mut PhraseDraft, sol: &PhraseSolution) -> Result<(), St
     Ok(())
 }
 
-// ---------- phrases with a vocabulary card (Rückübersetzung hints, Lesen, Gespräch summary) ----------
+// ---------- phrases with a vocabulary card (Rückübersetzung hints, conversation summary) ----------
 
 /// A phrase together with its vocabulary card.
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
@@ -759,9 +518,6 @@ pub struct Gloss {
     pub en: String,
     /// The German expression in dictionary form.
     pub de: String,
-    /// Exact verbatim substring in the reading text for highlighting (optional; falls back to `de`).
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub stelle: String,
     /// Short German sentence with ___ for the expression.
     pub satz: String,
     pub antworten: Vec<String>,
@@ -771,17 +527,6 @@ pub struct Gloss {
 #[serde(default)]
 pub struct Glosses {
     pub glosses: Vec<Gloss>,
-}
-
-/// Result of the single background AI pass on a reading: non-prose paragraphs to hide, C1–C2 phrases
-/// worth adopting, and a short reaction prompt tied to the article's argument.
-#[derive(Debug, Default, Clone, Serialize, Deserialize)]
-#[serde(default)]
-pub struct ReadingPrep {
-    pub drop_paragraphs: Vec<usize>,
-    pub glosses: Vec<Gloss>,
-    pub reaction_prompt: String,
-    pub reaction_phrases: Vec<String>,
 }
 
 /// Shared rule for vocabulary cards: 1–2 gaps for the expression only, keeping open-slot fillers visible.
@@ -819,7 +564,6 @@ fn normalize_gaps(s: &str) -> String {
 pub fn tidy_gloss(mut g: Gloss) -> Gloss {
     g.en = g.en.trim().to_string();
     g.de = g.de.trim().to_string();
-    g.stelle = g.stelle.trim().to_string();
     g.satz = normalize_gaps(g.satz.trim());
     let raw: Vec<String> = g.antworten.into_iter().map(|a| a.trim().to_string()).filter(|a| !a.is_empty()).collect();
     // If the gap is missing but the phrase appears verbatim, insert `___`.
@@ -855,26 +599,6 @@ pub fn tidy_gloss(mut g: Gloss) -> Gloss {
         g.satz = g.satz.replace(&format!("___ {p}"), &format!("___{p}"));
     }
     g
-}
-
-pub fn reading_prepare(title: &str, numbered: &str) -> (String, String) {
-    let system = format!(
-        "Prepare a German article for an advanced learner. {LEARNER}\n\
-1. 'drop_paragraphs': 0-based indices of paragraphs that are NOT part of the article's prose (author bio/byline, photo \
-or broadcast credits, stray cross-links like 'Lesen Sie hier …' or teasers for other articles, newsletter/donation notices, \
-numbered bibliography/footnote lists). NEVER drop actual article paragraphs, lead/intro paragraphs, or quotes. [] if clean.\n\
-2. 'glosses': 6–10 C1–C2 expressions from the kept article paragraphs worth adopting (idioms, collocations, \
-verbs+prepositions, Funktionsverbgefüge, strong connectors; no basic words or names). Each: 'de' = dictionary form; \
-'stelle' = exact verbatim substring as it appears in the article (for highlighting); 'en' = {CUE_RULE}; {GAP_RULE}\n\
-3. 'reaction_prompt': 1–2 crisp German sentences (du-form, monolingual German, no length rules) posing a concrete, \
-thought-provoking question or counterpoint directly tied to a central claim or tension in the article, so the learner \
-can write a 2–4 sentence response.\n\
-4. 'reaction_phrases': 2–3 German expressions (dictionary form, preferably from 'glosses') that fit naturally when \
-answering 'reaction_prompt'.\n\
-JSON only: {{\"drop_paragraphs\": [0], \"glosses\": [{{\"de\": \"...\", \"stelle\": \"...\", \"en\": \"...\", \
-\"satz\": \"...\", \"antworten\": [\"...\"]}}], \"reaction_prompt\": \"...\", \"reaction_phrases\": [\"...\"]}}"
-    );
-    (system, format!("Title: {title}\n\nParagraphs:\n{numbered}"))
 }
 
 pub fn chunk_glosses(english: &str, german: &str) -> (String, String) {
@@ -918,7 +642,7 @@ macro_rules! graded {
         })*
     };
 }
-graded!(DrillFeedback, BacktranslationFeedback, WritingFeedback, SentenceFeedback, TalkTurn, TalkCheck);
+graded!(DrillFeedback, BacktranslationFeedback, TalkTurn, TalkCheck);
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -984,7 +708,7 @@ TAG LIST:\n{tags}\n\n",
     )
 }
 
-/// The correction order for free texts (Schreiben, Gespräch): corrected text first (finds more errors in a long text
+/// The correction order for free texts (Schreiben): corrected text first (finds more errors in a long text
 /// than listing them first), then one explained entry per change. Short exercise answers (`GRADING_RULES`) list
 /// errors first and apply exactly those (better on the probe's exercise cases). Either way no change is unexplained.
 const CORRECTION_RULES: &str = "\
@@ -1583,7 +1307,7 @@ mod gloss_tests {
 
     #[test]
     fn tidy_gloss_repairs_or_falls_back() {
-        let g = |satz: &str, ans: &str| tidy_gloss(Gloss { en: "x".into(), de: "eine Rolle spielen".into(), satz: satz.into(), antworten: vec![ans.into()], ..Default::default() });
+        let g = |satz: &str, ans: &str| tidy_gloss(Gloss { en: "x".into(), de: "eine Rolle spielen".into(), satz: satz.into(), antworten: vec![ans.into()] });
         assert_eq!(g("Das ___ immer mehr.", "spielt eine Rolle").satz, "Das ___ immer mehr.");
         assert_eq!(g("Das _____ immer mehr.", "spielt eine Rolle").satz, "Das ___ immer mehr.");
         assert_eq!(g("Das __ immer mehr.", "spielt eine Rolle").satz, "Das ___ immer mehr.");
@@ -1598,7 +1322,6 @@ mod gloss_tests {
             de: "auf etwas angewiesen sein".into(),
             satz: "Wir sind ___ eure Hilfe ___ .".into(),
             antworten: vec!["auf | angewiesen".into()],
-            ..Default::default()
         });
         assert_eq!((two.satz.as_str(), two.antworten.as_slice()), ("Wir sind ___ eure Hilfe ___.", &["auf | angewiesen".to_string()][..]));
 
@@ -1607,7 +1330,6 @@ mod gloss_tests {
             de: "auf etwas angewiesen sein".into(),
             satz: "Wir sind ___ eure Hilfe ___.".into(),
             antworten: vec!["auf".into(), "angewiesen".into()],
-            ..Default::default()
         });
         assert_eq!(joined.antworten, vec!["auf | angewiesen"]);
     }
@@ -1626,9 +1348,6 @@ mod tag_rule_tests {
 
         let (talk, _) = talk_turn("s", "r", "B1", "h", "m", "TAGS");
         let (check, _) = talk_check("s", "r", "B2", "h", "m", "TAGS");
-        let (write, _) = writing_grade("t", "x", "p", "TAGS", "B1");
-        let (write_rw, _) = writing_rewrite_grade("Sachlich", "Ich habe ein Buch gekauft. Es ist gut.", "x", "p", "TAGS", "C1");
-        let (sent, _) = sentence_grade(&SentenceTask { kind: "ausdruck".into(), prompt: "p".into(), chunks: vec!["in Kauf nehmen".into()], ..Default::default() }, "x", "B2", "TAGS");
         let focus = ErrorFocus { kind: "error", category: "Wortstellung", focus: "Fokus", wrong: "w", right: "r", explanation: "e" };
         let (ep, _) = error_practice_grade(&focus, "instr", "prompt", "ref", "x", "TAGS");
         let (bt, _) = backtranslation_grade("en", "de", "ctx", "x", "TAGS");
@@ -1642,11 +1361,10 @@ mod tag_rule_tests {
         };
         let (drill, _) = drill_grade(&item, &GeneratedExercise::default(), "x", "TAGS");
 
-        for prompt in [&talk, &check, &write, &write_rw, &sent, &ep, &bt, &drill] {
+        for prompt in [&talk, &check, &ep, &bt, &drill] {
             assert!(prompt.starts_with(&prefix), "missing shared prefix in: {}", &prompt[..prompt.len().min(120)]);
         }
-        assert!(write_rw.contains("\"model\""));
-        for prompt in [&talk, &check, &write, &write_rw, &sent] {
+        for prompt in [&talk, &check] {
             assert!(prompt.contains(CORRECTION_RULES));
         }
         for prompt in [&drill, &ep, &bt] {
@@ -1655,10 +1373,8 @@ mod tag_rule_tests {
 
         // Dynamic CEFR stays in user message, keeping system prompts identical across levels for caching.
         let level_pairs = [
-            (writing_task("guided", "Arbeit", "", "B2", &[]), writing_task("guided", "Arbeit", "", "C1", &[])),
-            (writing_task("rewrite", "Arbeit", "", "B2", &[]), writing_task("rewrite", "Arbeit", "", "C1", &[])),
-            (sentence_task("ausdruck", "Arbeit", "B2", &[], &[]), sentence_task("ausdruck", "Arbeit", "C1", &[], &[])),
-            (talk_open("arbeit", "", "B2", &[]), talk_open("arbeit", "", "C1", &[])),
+            (talk_questions(3, &["Arbeit"], "B2", &[]), talk_questions(3, &["Arbeit"], "C1", &[])),
+            (talk_open("Arbeit", "B2", &[]), talk_open("Arbeit", "C1", &[])),
             (talk_summary("Szene", "B2", "Partner: Hallo", ""), talk_summary("Szene", "C1", "Partner: Hallo", "")),
         ];
         for ((sys_b2, usr_b2), (sys_c1, usr_c1)) in level_pairs {

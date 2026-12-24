@@ -19,7 +19,7 @@ pub const SCALE: [&str; 8] = ["A2", "B1", "B1+", "B2", "B2+", "C1", "C1+", "C2"]
 const DOMAINS: [(&str, &str, &str); 4] = [
     ("korrektheit", "Schreiben: Korrektheit", "grammatical and orthographic accuracy in the learner's own written German"),
     ("ausdruck", "Schreiben: Wortschatz und Ausdruck", "range, precision and idiomaticity of vocabulary and phrasing, text structure"),
-    ("interaktion", "Schriftliche Interaktion", "reacting appropriately in written conversations (role plays), register, keeping a conversation going"),
+    ("interaktion", "Schriftliche Interaktion", "reacting appropriately in written conversations, register, keeping a conversation going"),
     ("grammatik", "Grammatikkenntnis", "knowledge of grammar rules, shown by accuracy in exercises of different CEFR levels"),
 ];
 
@@ -54,12 +54,7 @@ fn collect(st: &Shared, now: i64) -> anyhow::Result<Evidence> {
             Ok(rows)
         };
         let mut selected: Vec<(i64, String, String, String)> = Vec::new();
-        selected.extend(pull("SELECT id, kind, answer, feedback FROM attempts WHERE kind = 'write' AND created_at >= ?1 ORDER BY id DESC LIMIT ?2", 12)?);
-        selected.extend(pull("SELECT id, kind, answer, feedback FROM attempts WHERE kind = 'talk' AND created_at >= ?1 ORDER BY id DESC LIMIT ?2", 12)?);
-        selected.extend(pull(
-            "SELECT id, kind, answer, feedback FROM attempts WHERE kind IN ('sentence', 'read') AND created_at >= ?1 ORDER BY id DESC LIMIT ?2",
-            10,
-        )?);
+        selected.extend(pull("SELECT id, kind, answer, feedback FROM attempts WHERE kind = 'talk' AND created_at >= ?1 ORDER BY id DESC LIMIT ?2", 25)?);
         let fill = 40i64.saturating_sub(selected.len() as i64);
         if fill > 0 {
             selected.extend(pull(
@@ -84,10 +79,7 @@ fn collect(st: &Shared, now: i64) -> anyhow::Result<Evidence> {
     let mut lines = Vec::new();
     for (kind, answer, feedback) in &rows {
         let label = match kind.as_str() {
-            "write" => "Schreiben",
-            "sentence" => "Schreiben (Sätze)",
-            "read" => "Lesen (Reaktion)",
-            "talk" => "Gespräch",
+            "talk" => "Schreiben",
             "translate" => "Rückübersetzung",
             _ => "Kurze Aufgabe",
         };
