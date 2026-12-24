@@ -13,19 +13,7 @@ enum AppConstants {
     static let ratingLabels: [Int: String] = [1: "Nochmal", 2: "Schwer", 3: "Gut", 4: "Leicht"]
     static let kindLabels: [String: String] = [
         "drill": "KI-Aufgabe", "bank": "Üben", "translate": "Rückübersetzung",
-        "form": "Formen", "write": "Schreiben", "sentence": "Schreiben",
-        "read": "Lesen", "talk": "Gespräch", "repair": "Gezielt üben", "stubborn": "Hartnäckig"
-    ]
-    static let sentenceLabels: [String: String] = [
-        "ausdruck": "Ausdrücke einbauen",
-        "anfang": "Satzanfang weiterführen",
-        "bausteine": "Bausteine verbinden",
-        "reaktion": "Kurzreaktion",
-        "umschreiben": "Umschreiben"
-    ]
-    static let sentenceShort: [String: String] = [
-        "ausdruck": "Ausdruck", "anfang": "Satzanfang", "bausteine": "Bausteine",
-        "reaktion": "Reaktion", "umschreiben": "Umschreiben"
+        "form": "Formen", "talk": "Schreiben", "repair": "Gezielt üben", "stubborn": "Hartnäckig"
     ]
 }
 

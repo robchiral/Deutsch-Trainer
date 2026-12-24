@@ -4,6 +4,7 @@ struct StartView: View {
     @EnvironmentObject var app: AppModel
     @State private var stats: StatsResponse?
     @State private var level: LevelResponse?
+    @State private var daily: DailySentences?
     @State private var error: Error?
     @State private var loading = true
     @State private var levelBusy = false
@@ -23,10 +24,14 @@ struct StartView: View {
                 let twoCol = width >= 820
                 let colWidth = (width - 16) / 2
 
-                equalGridRow(twoCol: twoCol, colWidth: colWidth) {
+                if let daily, daily.state != "off" {
+                    equalGridRow(twoCol: twoCol, colWidth: colWidth) {
+                        todayCard(stats)
+                    } right: {
+                        DailySentencesCard(daily: daily, title: "Drei Sätze", stretchHeight: twoCol)
+                    }
+                } else {
                     todayCard(stats)
-                } right: {
-                    AnwendenCard(stats: stats, stretchHeight: twoCol)
                 }
 
                 if let level {
@@ -83,15 +88,19 @@ struct StartView: View {
         if stats == nil, let cached = app.cachedStats {
             stats = cached
             level = app.cachedLevel
+            daily = app.cachedDaily
         }
         loading = stats == nil
         error = nil
         do {
             async let statsTask: StatsResponse = app.api.get("/api/stats")
             async let levelTask: LevelResponse? = try? await app.api.get("/api/level")
-            let s = try await statsTask
+            async let dailyTask: DailySentences? = try? await app.api.get("/api/daily")
+            let (s, d) = (try await statsTask, await dailyTask)
             guard !Task.isCancelled else { return }
             stats = s
+            daily = d
+            app.cachedDaily = d
             loading = false
             app.applyBadgesFromStats(s)
             if let lv = await levelTask, !Task.isCancelled {
@@ -128,7 +137,7 @@ struct StartView: View {
                     bigStat("Lernen", learning, Theme.bad)
                     bigStat("Neu", newLeft, Theme.accent)
                     if flagged > 0 {
-                        bigStat("Eigene", flagged, Theme.warn)
+                        bigStat("Ausdrücke", flagged, Theme.warn)
                     }
                 }
                 .padding(.top, 2)
@@ -237,7 +246,7 @@ struct StartView: View {
             }
 
             if let latest, let domains = latest.result.domains, !domains.isEmpty {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 185), spacing: 8)], spacing: 8) {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 230), spacing: 8)], spacing: 8) {
                     ForEach(domains) { d in
                         HStack(alignment: .firstTextBaseline, spacing: 8) {
                             Text(domainTitle(d.id))
@@ -529,7 +538,6 @@ private struct ActivityChartCard: View {
         ("Formen", Theme.warn),
         ("KI-Aufgaben", Theme.accent),
         ("Schreiben", Theme.pink),
-        ("Gespräch", Theme.teal),
         ("Rückübersetzung", Theme.purple),
     ]
 
@@ -540,8 +548,7 @@ private struct ActivityChartCard: View {
                 StackedBarSegment(value: d.bank ?? 0, color: Theme.ok, label: "Grammatik"),
                 StackedBarSegment(value: d.form ?? 0, color: Theme.warn, label: "Formen"),
                 StackedBarSegment(value: d.drillTotal, color: Theme.accent, label: "KI-Aufgaben"),
-                StackedBarSegment(value: d.writeTotal, color: Theme.pink, label: "Schreiben"),
-                StackedBarSegment(value: d.talk ?? 0, color: Theme.teal, label: "Gespräch"),
+                StackedBarSegment(value: d.talk ?? 0, color: Theme.pink, label: "Schreiben"),
                 StackedBarSegment(value: d.translate ?? 0, color: Theme.purple, label: "Rückübersetzung"),
             ].filter { $0.value > 0 }
             let breakdown = segs.map { "\($0.value) \($0.label)" }.joined(separator: ", ")
@@ -806,148 +813,69 @@ private struct StackedBarChartView: View {
     }
 }
 
-/// The daily sentences at the end of Üben; waits for them while they are still being written.
-/// Starts with a loaded state: SwiftUI never runs `.task` on a view without content.
+/// The daily sentences on Start and at the end of Üben; waits for them while they are still being written.
 struct DailySentencesCard: View {
     @EnvironmentObject var app: AppModel
-    @State private var daily: DailySentences
+    let title: String
+    let stretchHeight: Bool
+    private let initial: DailySentences
+    @State private var fresh: DailySentences?
 
-    init(daily: DailySentences) {
-        _daily = State(initialValue: daily)
+    init(daily: DailySentences, title: String, stretchHeight: Bool = false) {
+        initial = daily
+        self.title = title
+        self.stretchHeight = stretchHeight
     }
 
+    private var daily: DailySentences { fresh ?? initial }
+
     var body: some View {
-        Group {
-            if daily.state == "ready" || daily.state == "preparing" {
-                PanelCard {
-                    HStack(spacing: 12) {
-                        Text("Drei Sätze zum Abschluss")
-                            .font(Theme.Typography.panelTitle)
+        PanelCard(stretchHeight: stretchHeight) {
+            VStack(alignment: .leading, spacing: 14) {
+                Text(title)
+                    .font(Theme.Typography.panelTitle)
+                    .foregroundStyle(Theme.text)
+                switch daily.state {
+                case "ready":
+                    if let next = daily.next {
+                        Text(next)
+                            .font(.system(size: 17))
                             .foregroundStyle(Theme.text)
-                        Spacer()
-                        Button(daily.state == "preparing" ? "Wird vorbereitet …" : (daily.done > 0 ? "Weiter · \(daily.done)/\(daily.total)" : "Übersetzen")) {
-                            app.navigate(to: .translate(id: daily.id))
-                        }
-                        .buttonStyle(AppPrimaryButtonStyle())
-                        .disabled(daily.state == "preparing")
+                            .lineSpacing(3)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
+                case "done":
+                    Text("Für heute geschafft.").font(.system(size: 14.5)).foregroundStyle(Theme.ok)
+                case "preparing":
+                    Text("Wird vorbereitet …").font(.system(size: 14.5)).foregroundStyle(Theme.muted)
+                default:
+                    Text("Gerade nicht verfügbar.").font(.system(size: 14.5)).foregroundStyle(Theme.muted)
+                }
+                if stretchHeight { Spacer(minLength: 2) }
+                if daily.state == "ready" {
+                    Button(daily.done > 0 ? "Weiter · \(daily.done)/\(daily.total)" : "Übersetzen") { open() }
+                        .buttonStyle(AppPrimaryButtonStyle())
+                } else if daily.state == "done" {
+                    Button("Ansehen") { open() }
+                        .buttonStyle(AppGhostButtonStyle())
+                        .padding(.leading, -12)
                 }
             }
+            .frame(maxHeight: stretchHeight ? .infinity : nil, alignment: .topLeading)
         }
         .task {
             while daily.state == "preparing" {
                 try? await Task.sleep(nanoseconds: 3_000_000_000)
                 guard !Task.isCancelled else { return }
-                if let next: DailySentences = try? await app.api.get("/api/daily") { daily = next }
-            }
-        }
-    }
-}
-
-/// Reusable "Anwenden" quick-launch panel used on both Start and the Üben done screen.
-struct AnwendenCard: View {
-    @EnvironmentObject var app: AppModel
-    let stats: StatsResponse
-    var stretchHeight: Bool = false
-
-    var body: some View {
-        let today = stats.activity.last
-        let writeDraft = app.loadWriteDraft()
-        let sentenceDraft = app.loadSentenceDraft()
-        let openPassage = stats.open_passage
-        let daily = stats.daily?.state == "ready" ? stats.daily : nil
-
-        let writeParts: [String] = [
-            (today?.write ?? 0) > 0 ? "\(today?.write ?? 0) \((today?.write ?? 0) == 1 ? "Text" : "Texte")" : nil,
-            (today?.sentence ?? 0) > 0 ? "\(today?.sentence ?? 0) \((today?.sentence ?? 0) == 1 ? "Kurzübung" : "Kurzübungen")" : nil,
-        ].compactMap { $0 }
-
-        let writeSub: (String, Bool) = {
-            if let d = writeDraft { return ("Entwurf: \(d.title)", false) }
-            if let sd = sentenceDraft { return ("Entwurf: \(sd.task.title ?? "Sätze")", false) }
-            if !writeParts.isEmpty { return ("Heute \(writeParts.joined(separator: " · "))", true) }
-            return ("Heute noch nicht", false)
-        }()
-
-        let talkN = today?.talk ?? 0
-        let talkSub = (talkN > 0 ? "Heute \(talkN) \(talkN == 1 ? "Nachricht" : "Nachrichten")" : "Heute noch nicht", talkN > 0)
-
-        let transN = today?.translate ?? 0
-        let transSub: (String, Bool) = {
-            if let op = openPassage { return ("Weiter: \(op.title) · \(op.done)/\(op.total)", false) }
-            if let daily { return ("Drei Sätze · \(daily.done)/\(daily.total)", false) }
-            return (transN > 0 ? "Heute \(transN) \(transN == 1 ? "Abschnitt" : "Abschnitte")" : "Heute noch nicht", transN > 0)
-        }()
-
-        let readN = today?.read ?? 0
-        let readSub = (readN > 0 ? "Heute \(readN) \(readN == 1 ? "Reaktion" : "Reaktionen")" : "Neue Artikel", readN > 0)
-
-        PanelCard(stretchHeight: stretchHeight) {
-            VStack(alignment: .leading, spacing: 12) {
-                Text("Anwenden")
-                    .font(Theme.Typography.panelTitle)
-                    .foregroundStyle(Theme.text)
-                LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
-                    AnwendenTile(icon: SidebarArea.schreiben.symbol, title: "Schreiben", sub: writeSub.0, done: writeSub.1) {
-                        app.navigate(to: .schreiben(tab: writeDraft != nil ? .texte : .saetze))
-                    }
-                    AnwendenTile(icon: SidebarArea.gespraech.symbol, title: "Gespräch", sub: talkSub.0, done: talkSub.1) {
-                        app.navigate(to: .gespraech())
-                    }
-                    AnwendenTile(icon: SidebarArea.translate.symbol, title: "Rückübersetzung", sub: transSub.0, done: transSub.1) {
-                        app.navigate(to: .translate(id: openPassage?.id ?? daily?.id))
-                    }
-                    AnwendenTile(icon: SidebarArea.lesen.symbol, title: "Lesen", sub: readSub.0, done: readSub.1) {
-                        app.navigate(to: .lesen())
-                    }
+                if let next: DailySentences = try? await app.api.get("/api/daily") {
+                    fresh = next
+                    app.cachedDaily = next
                 }
             }
         }
     }
 
-    private struct AnwendenTile: View {
-        let icon: String
-        let title: String
-        let sub: String
-        let done: Bool
-        let action: () -> Void
-        @State private var hovered = false
-
-        var body: some View {
-            Button(action: action) {
-                HStack(alignment: .top, spacing: 12) {
-                    Image(systemName: icon)
-                        .font(.system(size: 17.5, weight: .regular))
-                        .foregroundStyle(Theme.accent)
-                        .frame(width: 22)
-                        .padding(.top, 1)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(title)
-                            .font(.system(size: 14.5, weight: .semibold))
-                            .foregroundStyle(Theme.text)
-                        Text(sub)
-                            .font(.system(size: 13))
-                            .foregroundStyle(done ? Theme.ok : Theme.muted)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                    }
-                    Spacer(minLength: 0)
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 12.5)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(hovered ? Theme.accentSoft.opacity(0.45) : Theme.panel)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .stroke(hovered ? Theme.accent : Theme.border, lineWidth: 1)
-                )
-                .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-            }
-            .buttonStyle(.plain)
-            .hoverCursor { hovered = $0 }
-        }
+    private func open() {
+        app.navigate(to: .translate(id: daily.id))
     }
 }

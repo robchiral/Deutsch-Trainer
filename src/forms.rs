@@ -112,7 +112,7 @@ pub fn vocab_to_form(v: &crate::db::Vocab) -> Form {
 pub fn personal_set() -> FormSet {
     FormSet {
         set: VOCAB_SET.into(),
-        title: "Eigene Karten".into(),
+        title: "Ausdrücke".into(),
         kind: "satz".into(),
         item: VOCAB_SET.into(),
         gruppe: "Wendungen und Wortschatz".into(),

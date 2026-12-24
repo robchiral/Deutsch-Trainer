@@ -1,1125 +1,637 @@
 import SwiftUI
 
+/// Short written conversations: a question is already waiting; the side column starts an own topic or opens earlier ones.
 struct SchreibenView: View {
     @EnvironmentObject var app: AppModel
-    let initialTab: SchreibenTab?
-    let writingID: Int64?
-    let sentenceID: Int64?
+    /// An own topic or earlier conversation; nil shows the waiting question.
+    let conversationID: Int64?
+
+    private struct FailedTurn {
+        let text: String
+        let error: Error
+    }
+
+    @State private var conv: TalkDetail?
+    /// State of the waiting question: `ready`, `preparing` or `off`.
+    @State private var questionState = "ready"
+    @State private var loading = true
+    @State private var error: Error?
+
+    @State private var draft = ""
+    @State private var insertReq: NativeTextEditor.InsertTextRequest?
+    @State private var focusTrigger = 0
+    @State private var readAloud = UserDefaults.standard.bool(forKey: "gespraech-vorlesen")
+
+    @State private var sending = false
+    @State private var pendingText: String?
+    @State private var slowNote = false
+    @State private var slowTask: Task<Void, Never>?
+    @State private var failedTurn: FailedTurn?
+    @State private var ending = false
+    @State private var recheckingAttemptID: Int64?
+
+    @State private var topic = ""
+    @State private var starting = false
+    @State private var topicError: Error?
+    @State private var earlier: [TalkSummaryRow] = []
+    @State private var showAll = false
+    @State private var deleteTarget: TalkSummaryRow?
+
+    private var answered: Int { conv?.messages.filter { $0.role == "learner" }.count ?? 0 }
+    private var busy: Bool { sending || ending }
 
     var body: some View {
-        if let writingID {
-            WritingDetailView(id: writingID)
-        } else if let sentenceID {
-            SentenceDetailView(id: sentenceID)
-        } else {
-            let tab = initialTab ?? (app.loadWriteDraft() != nil ? .texte : .saetze)
-            if tab == .texte {
-                SchreibenTexteView()
+        PageContainer { width in
+            header
+
+            if width >= 840 {
+                HStack(alignment: .top, spacing: 16) {
+                    main.frame(maxWidth: .infinity)
+                    VStack(spacing: 16) {
+                        topicPanel
+                        earlierPanel
+                    }
+                    .frame(width: min(340, max(280, width * 0.3)))
+                }
             } else {
-                SchreibenSaetzeView(initialItem: nil)
+                main
+                topicPanel
+                earlierPanel
+            }
+        }
+        .task(id: conversationID) { await load() }
+        .onDisappear { slowTask?.cancel() }
+        .alert("Unterhaltung löschen?", isPresented: Binding(get: { deleteTarget != nil }, set: { if !$0 { deleteTarget = nil } })) {
+            Button("Abbrechen", role: .cancel) { deleteTarget = nil }
+            Button("Löschen", role: .destructive) {
+                if let c = deleteTarget { delete(c) }
+                deleteTarget = nil
             }
         }
     }
-}
 
-// MARK: - Shared Redemittel Chips
+    private var header: some View {
+        let header = PageHeader("Schreiben") {
+            Toggle("Antworten vorlesen", isOn: $readAloud)
+                .toggleStyle(AppCheckboxToggleStyle(compact: true))
+                .onChange(of: readAloud) { _, on in UserDefaults.standard.set(on, forKey: "gespraech-vorlesen") }
+        }
+        return conversationID == nil ? header : header.onBack { app.navigate(to: .schreiben()) }
+    }
 
-struct RedemittelChipsView: View {
-    let phrases: [String]
-    let draftText: String
-    var optionalLabel: Bool = false
+    @ViewBuilder
+    private var main: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            if loading {
+                LoadingView("Lade …")
+            } else if let error {
+                ErrorBanner(error)
+            } else if let conv {
+                chatPanel(conv)
+                if let summary = conv.summary {
+                    summaryCard(summary)
+                }
+            } else if questionState == "preparing" {
+                LoadingView("Frage wird vorbereitet …")
+            } else {
+                PanelCard {
+                    Text("Gerade ist keine Frage verfügbar.")
+                        .font(.system(size: 15))
+                        .foregroundStyle(Theme.text)
+                    HStack(spacing: 10) {
+                        Button("Nochmal versuchen") { Task { await loadQuestion("/api/talk/question?retry=true") } }
+                            .buttonStyle(AppSecondaryButtonStyle())
+                        Button("Einstellungen") { app.navigate(to: .settings) }
+                            .buttonStyle(AppGhostButtonStyle())
+                    }
+                }
+            }
+        }
+    }
 
-    var body: some View {
-        if !phrases.isEmpty {
-            VStack(alignment: .leading, spacing: 6) {
-                if optionalLabel {
-                    Text("Redemittel (optional)")
+    // MARK: - Conversation
+
+    private func chatPanel(_ conv: TalkDetail) -> some View {
+        PanelCard {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(conv.title)
+                    .font(Theme.Typography.panelTitle)
+                    .foregroundStyle(Theme.text)
+                if let role = conv.role, !role.isEmpty {
+                    Text(role).font(.system(size: 13.5)).foregroundStyle(Theme.muted)
+                }
+            }
+            if let context = conv.context, !context.isEmpty {
+                Text(context)
+                    .font(.system(size: 14.5))
+                    .foregroundStyle(Theme.muted)
+                    .lineSpacing(3)
+            }
+
+            VStack(spacing: 12) {
+                ForEach(Array(conv.messages.enumerated()), id: \.offset) { idx, msg in
+                    messageRow(msg, index: idx)
+                }
+                if let pendingText {
+                    LearnerBubble(text: pendingText)
+                    HStack {
+                        VStack(alignment: .leading, spacing: 4) {
+                            TypingDotsBubble()
+                            if slowNote {
+                                Text("Dauert etwas länger …")
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(Theme.muted)
+                                    .padding(.leading, 4)
+                            }
+                        }
+                        Spacer(minLength: 80)
+                    }
+                }
+                if let failedTurn {
+                    failedRow(failedTurn)
+                }
+            }
+            .padding(.top, 2)
+
+            if conv.summary == nil {
+                composer
+            }
+        }
+    }
+
+    private var composer: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            StyledTextEditor(
+                text: $draft,
+                placeholder: "Deine Antwort … (↵ senden, ⇧↵ neue Zeile)",
+                minHeight: 58,
+                isDisabled: ending,
+                submitOnEnter: true,
+                submitOnCmdEnter: true,
+                focusTrigger: focusTrigger,
+                insertRequest: insertReq,
+                onSubmit: { send() }
+            )
+            .onChange(of: draft) { _, val in
+                if let id = conv?.id { app.saveString(val, forKey: draftKey(id)) }
+            }
+
+            UmlautBar { ch in insertReq = NativeTextEditor.InsertTextRequest(ch) }
+
+            HStack(spacing: 10) {
+                Button("Senden ↵") { send() }
+                    .buttonStyle(AppPrimaryButtonStyle())
+                    .disabled(busy || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                MicButton(targetID: "talk-\(conv?.id ?? 0)", text: $draft, disabled: busy)
+                Spacer(minLength: 8)
+                if answered >= 2 {
+                    Button(ending ? "Wird ausgewertet …" : "Auswerten") { evaluate() }
+                        .buttonStyle(AppGhostButtonStyle())
+                        .disabled(busy || failedTurn != nil || !draft.isEmpty)
+                }
+                if answered > 0 {
+                    nextButton
+                } else if conversationID == nil {
+                    Button("Andere Frage") { skip() }
+                        .buttonStyle(AppGhostButtonStyle())
+                        .disabled(busy)
+                }
+            }
+            .padding(.top, 2)
+        }
+        .padding(.top, 6)
+    }
+
+    private var nextButton: some View {
+        Button("Nächste Frage") {
+            if conversationID == nil {
+                Task { await loadQuestion() }
+            } else {
+                app.navigate(to: .schreiben())
+            }
+        }
+        .buttonStyle(AppSecondaryButtonStyle())
+        .disabled(busy)
+    }
+
+    @ViewBuilder
+    private func messageRow(_ msg: TalkMessage, index: Int) -> some View {
+        if msg.role == "partner" {
+            HStack {
+                HStack(alignment: .top, spacing: 6) {
+                    Text(msg.text)
+                        .font(.system(size: 15.5))
+                        .foregroundStyle(Theme.text)
+                        .lineSpacing(3)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                    SpeakButton(text: msg.text)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 9.5)
+                .background(BubbleShape.partner.fill(Theme.field))
+                .overlay(BubbleShape.partner.stroke(Theme.border, lineWidth: 1))
+                .frame(maxWidth: 680, alignment: .leading)
+                Spacer(minLength: 60)
+            }
+        } else {
+            VStack(alignment: .trailing, spacing: 6) {
+                LearnerBubble(text: msg.text)
+                if let fb = msg.feedback {
+                    HStack {
+                        Spacer(minLength: 60)
+                        feedbackBox(text: msg.text, fb: fb, index: index)
+                    }
+                }
+            }
+        }
+    }
+
+    private func feedbackBox(text: String, fb: TalkMessageFeedback, index: Int) -> some View {
+        let corrected = fb.corrected ?? text
+        let errors = fb.errors ?? []
+        let clean = TextUtilities.normalizeWhitespace(text) == TextUtilities.normalizeWhitespace(corrected) && errors.isEmpty
+
+        return VStack(alignment: .leading, spacing: 6) {
+            if let better = fb.better, !better.isEmpty {
+                SectionLabel("Natürlicher")
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(better)
+                        .font(.system(size: 15))
+                        .foregroundStyle(Theme.text)
+                        .lineSpacing(3)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                    SpeakButton(text: better)
+                    Spacer(minLength: 8)
+                    AddAIVocabButton(wrong: corrected, right: better, sentence: better, tag: "", explanation: "Natürlicher formuliert")
+                }
+            }
+            if clean {
+                HStack(spacing: 8) {
+                    Text("Keine Fehler.").font(.system(size: 14, weight: .semibold)).foregroundStyle(Theme.ok)
+                    recheckButton(fb, index: index)
+                }
+            } else {
+                CorrectionSectionView(answer: text, corrected: corrected, errors: errors)
+                    .padding(.top, fb.better?.isEmpty == false ? 8 : 0)
+                recheckButton(fb, index: index).padding(.leading, -8)
+            }
+        }
+        .font(.system(size: 14))
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .frame(maxWidth: 660, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Theme.field))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(Theme.border, lineWidth: 1))
+    }
+
+    @ViewBuilder
+    private func recheckButton(_ fb: TalkMessageFeedback, index: Int) -> some View {
+        if let id = fb.attempt_id {
+            Button(recheckingAttemptID == id ? "Wird geprüft …" : "Neu prüfen") { recheck(attemptID: id, index: index) }
+                .buttonStyle(AppGhostButtonStyle(compact: true))
+                .disabled(recheckingAttemptID != nil)
+        }
+    }
+
+    private func failedRow(_ failed: FailedTurn) -> some View {
+        VStack(alignment: .trailing, spacing: 6) {
+            LearnerBubble(text: failed.text, color: Theme.badSoft)
+            ErrorBanner(failed.error).frame(maxWidth: 520)
+            HStack(spacing: 8) {
+                Button("Nochmal senden") { send(retry: failed.text) }
+                    .buttonStyle(AppSecondaryButtonStyle(compact: true))
+                Button("Bearbeiten") {
+                    draft = [failed.text, draft.trimmingCharacters(in: .whitespacesAndNewlines)].filter { !$0.isEmpty }.joined(separator: " ")
+                    failedTurn = nil
+                    focusTrigger += 1
+                }
+                .buttonStyle(AppGhostButtonStyle(compact: true))
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .trailing)
+    }
+
+    private func summaryCard(_ s: TalkSummary) -> some View {
+        PanelCard {
+            Text("Auswertung").font(Theme.Typography.panelTitle).foregroundStyle(Theme.text)
+            if let text = s.summary, !text.isEmpty {
+                Text(text).font(.system(size: 15)).foregroundStyle(Theme.text).lineSpacing(3)
+            }
+            if let focus = s.focus, !focus.isEmpty {
+                SectionLabel("Daran arbeiten")
+                VStack(alignment: .leading, spacing: 5) {
+                    ForEach(focus, id: \.self) { f in
+                        HStack(alignment: .top, spacing: 6) {
+                            Text("•").foregroundStyle(Theme.muted)
+                            Text(f).font(.system(size: 14.5)).foregroundStyle(Theme.text).textSelection(.enabled)
+                        }
+                    }
+                }
+            }
+            if let phrases = s.phrases, !phrases.isEmpty {
+                SectionLabel("Nützliche Wendungen")
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(phrases) { p in
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            Text(p.de).font(.system(size: 14.5, weight: .semibold)).foregroundStyle(Theme.text)
+                            Text(p.en).font(.system(size: 13.5)).foregroundStyle(Theme.muted)
+                            Spacer()
+                            AddGlossVocabButton(gloss: p)
+                        }
+                    }
+                }
+            }
+            nextButton.padding(.top, 4)
+        }
+    }
+
+    // MARK: - Side column
+
+    private var topicPanel: some View {
+        PanelCard {
+            Text("Eigenes Thema").font(Theme.Typography.panelTitle).foregroundStyle(Theme.text)
+            TextField("Thema oder Situation (↵)", text: $topic)
+                .textFieldStyle(AppTextFieldStyle())
+                .disabled(starting)
+                .onSubmit { startTopic() }
+            Button(starting ? "Wird vorbereitet …" : "Starten") { startTopic() }
+                .buttonStyle(AppSecondaryButtonStyle())
+                .disabled(starting || busy || topic.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            if let topicError {
+                ErrorBanner(topicError)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var earlierPanel: some View {
+        // The one on screen is not "earlier" yet.
+        let rows = earlier.filter { $0.id != conv?.id || conversationID != nil }
+        if !rows.isEmpty {
+            PanelCard {
+                Text("Frühere").font(Theme.Typography.panelTitle).foregroundStyle(Theme.text)
+                VStack(spacing: 0) {
+                    ForEach(Array(rows.prefix(showAll ? rows.count : 6).enumerated()), id: \.element.id) { idx, c in
+                        if idx > 0 { Divider().overlay(Theme.border) }
+                        earlierRow(c)
+                    }
+                }
+                if rows.count > 6 && !showAll {
+                    Button("Alle anzeigen (\(rows.count))") { showAll = true }
+                        .buttonStyle(AppGhostButtonStyle(compact: true))
+                        .padding(.leading, -8)
+                }
+            }
+        }
+    }
+
+    private func earlierRow(_ c: TalkSummaryRow) -> some View {
+        HStack(alignment: .center, spacing: 8) {
+            Button {
+                app.navigate(to: .schreiben(id: c.id))
+            } label: {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(c.title)
+                        .font(.system(size: 14, weight: c.id == conversationID ? .semibold : .medium))
+                        .foregroundStyle(c.id == conversationID ? Theme.text : Theme.accent)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+                    Text("\(TextUtilities.formatShortDate(c.created_at)) · \(c.turns == 0 ? "noch keine Antwort" : "\(c.turns) \(c.turns == 1 ? "Antwort" : "Antworten")")")
                         .font(.system(size: 12))
                         .foregroundStyle(Theme.muted)
                 }
-                FlowLayout(spacing: 6, lineSpacing: 6) {
-                    ForEach(phrases, id: \.self) { phrase in
-                        let used = TextUtilities.phraseUsed(in: draftText, phrase: phrase)
-                        Text(phrase)
-                            .font(.system(size: 13.5))
-                            .foregroundStyle(used ? Theme.ok : Theme.accent)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 3.5)
-                            .background(Capsule().fill(used ? Theme.okSoft : Theme.panel))
-                            .overlay(
-                                Capsule().stroke(used ? Theme.ok.opacity(0.32) : Theme.accent.opacity(0.24), lineWidth: 1)
-                            )
-                    }
-                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
+            .pointingHandCursor()
+            DeleteIconButton { deleteTarget = c }
         }
-    }
-}
-
-// MARK: - Schreiben → Sätze
-
-struct SchreibenSaetzeView: View {
-    @EnvironmentObject var app: AppModel
-    let initialItem: SavedSentenceDraft?
-
-    private static let sentenceKinds = ["ausdruck", "anfang", "reaktion"]
-    private static let modeButtons: [(String, String, String)] = [
-        ("auto", "Zufällig", "Wechselt durch alle drei Übungsarten"),
-        ("ausdruck", "Ausdruck", "2–3 Sätze mit passenden Wendungen"),
-        ("anfang", "Satzanfang", "Satzanfang zu 2–4 Sätzen weiterführen"),
-        ("reaktion", "Reaktion", "2–4 Sätze auf eine Nachricht antworten"),
-    ]
-
-    @State private var cefr: String = UserDefaults.standard.string(forKey: "schreiben-niveau") ?? "B2"
-    @State private var sentences: [SentenceSummary] = []
-    @State private var topicInput = ""
-    @State private var generating = false
-    @State private var genError: Error?
-
-    @State private var activeDraft: SavedSentenceDraft?
-    @State private var answerText = ""
-    @State private var insertReq: NativeTextEditor.InsertTextRequest?
-    @State private var focusTrigger = 0
-    @State private var grading = false
-    @State private var submittedResult: SentenceGradeResponse?
-    @State private var submittedAnswer = ""
-    @State private var recheckBusy = false
-
-    @State private var confirmDiscardAction: (() -> Void)?
-    @State private var deleteTarget: SentenceSummary?
-
-    var body: some View {
-        PageContainer { width in
-            let sub = sentences.isEmpty ? "" : "\(sentences.count) \(sentences.count == 1 ? "Übung" : "Übungen")"
-            PageHeader("Schreiben", subtitle: sub) {
-                SegmentedTabs(
-                    options: SchreibenTab.allCases.map { ($0, $0.label) },
-                    selection: Binding(
-                        get: { SchreibenTab.saetze },
-                        set: { tab in app.navigate(to: .schreiben(tab: tab)) }
-                    )
-                )
-            } trailing: {
-                CEFRPicker(selection: $cefr)
-            }
-
-            if width >= 840 {
-                HStack(alignment: .top, spacing: 16) {
-                    mainColumn.frame(maxWidth: .infinity)
-                    historyPanel.frame(width: min(350, max(280, width * 0.31)))
-                }
-            } else {
-                VStack(alignment: .leading, spacing: 16) {
-                    mainColumn
-                    historyPanel
-                }
-            }
-        }
-        .onAppear {
-            cefr = app.savedString("schreiben-niveau", default: "B2")
-            if let initItem = initialItem {
-                activateDraft(initItem)
-            } else if let saved = app.loadSentenceDraft() {
-                activateDraft(saved)
-            }
-        }
-        .onChange(of: cefr) { _, v in app.saveString(v, forKey: "schreiben-niveau") }
-        .task { await refreshList() }
-        .alert("Aktuellen Entwurf verwerfen?", isPresented: Binding(get: { confirmDiscardAction != nil }, set: { if !$0 { confirmDiscardAction = nil } })) {
-            Button("Abbrechen", role: .cancel) { confirmDiscardAction = nil }
-            Button("Verwerfen", role: .destructive) {
-                let run = confirmDiscardAction
-                confirmDiscardAction = nil
-                run?()
-            }
-        }
-        .alert("Diese Übung löschen?", isPresented: Binding(get: { deleteTarget != nil }, set: { if !$0 { deleteTarget = nil } })) {
-            Button("Abbrechen", role: .cancel) { deleteTarget = nil }
-            Button("Löschen", role: .destructive) {
-                if let item = deleteTarget { deleteSentence(item) }
-                deleteTarget = nil
-            }
-        }
+        .padding(.vertical, 8)
     }
 
-    private var mainColumn: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            PanelCard {
-                Text("Neue Übung").font(Theme.Typography.panelTitle).foregroundStyle(Theme.text)
-                HStack(spacing: 8) {
-                    ForEach(Self.modeButtons, id: \.0) { mode, label, tip in
-                        Button(label) { requestGenerate(mode: mode) }
-                            .buttonStyle(AppSecondaryButtonStyle())
-                            .disabled(generating)
-                            .help(tip)
-                    }
-                    TextField("… oder Thema (↵)", text: $topicInput)
-                        .textFieldStyle(AppTextFieldStyle())
-                        .disabled(generating)
-                        .onSubmit {
-                            if !topicInput.trimmingCharacters(in: .whitespaces).isEmpty {
-                                requestGenerate(mode: app.savedString("schreiben-satz-art", default: "auto"))
-                            }
-                        }
-                }
+    // MARK: - Actions
 
-                if generating {
-                    LoadingView("Erstelle Übung …")
-                } else if let genError {
-                    ErrorBanner(genError)
-                } else if let draft = activeDraft {
-                    activeTaskView(draft)
-                }
-            }
-
-            if let res = submittedResult {
-                PanelCard {
-                    TextFeedbackView(answer: submittedAnswer, feedback: res.feedback)
-                    HStack(spacing: 10) {
-                        Button(recheckBusy ? "Wird geprüft …" : "Neu prüfen") {
-                            recheckSentence(res)
-                        }
-                        .buttonStyle(AppGhostButtonStyle(compact: true))
-                        .padding(.leading, -8)
-                        .disabled(recheckBusy)
-                    }
-                    HStack(spacing: 10) {
-                        Button("Nächste Übung") {
-                            requestGenerate(mode: app.savedString("schreiben-satz-art", default: "auto"))
-                        }
-                        .buttonStyle(AppPrimaryButtonStyle())
-                    }
-                    .padding(.top, 4)
-                }
-            }
-        }
-    }
-
-    private func activeTaskView(_ draft: SavedSentenceDraft) -> some View {
-        let task = draft.task
-        let range = (task.sentences?.count ?? 0) >= 2 ? task.sentences! : [2, 3]
-        let prefill = task.kind == "anfang" && !(task.starter ?? "").isEmpty ? "\(task.starter!) " : ""
-        let locked = grading || submittedResult != nil
-        let placeholder = task.kind == "umschreiben"
-            ? "Formuliere den Text in \(range[0])–\(range[1]) flüssigen Sätzen neu …"
-            : "\(range[0])–\(range[1]) zusammenhängende Sätze auf Deutsch …"
-
-        return VStack(alignment: .leading, spacing: 10) {
-            PromptBox {
-                SentencePromptContent(task: task, cefr: draft.cefr, draftText: answerText)
-            }
-
-            StyledTextEditor(
-                text: $answerText,
-                placeholder: placeholder,
-                minHeight: 112,
-                isDisabled: locked,
-                submitOnEnter: false,
-                submitOnCmdEnter: true,
-                focusTrigger: focusTrigger,
-                insertRequest: insertReq,
-                onSubmit: { submitSentence(draft, prefill: prefill) }
-            )
-            .onChange(of: answerText) { _, newVal in
-                guard submittedResult == nil else { return }
-                var updated = draft
-                updated.text = newVal
-                activeDraft = updated
-                app.saveSentenceDraft(updated)
-            }
-
-            if !locked {
-                UmlautBar { ch in insertReq = NativeTextEditor.InsertTextRequest(ch) }
-            }
-
-            Text("\(TextUtilities.wordCount(answerText)) Wörter · Ziel \(range[0])–\(range[1]) Sätze")
-                .font(Theme.Typography.caption)
-                .foregroundStyle(Theme.muted)
-                .monospacedDigit()
-
-            if submittedResult == nil {
-                HStack(spacing: 10) {
-                    Button {
-                        submitSentence(draft, prefill: prefill)
-                    } label: {
-                        if grading {
-                            HStack(spacing: 6) {
-                                ProgressView().controlSize(.mini)
-                                Text("Wird geprüft …")
-                            }
-                        } else {
-                            Text("Prüfen ⌘↵")
-                        }
-                    }
-                    .buttonStyle(AppPrimaryButtonStyle())
-                    .disabled(grading || !TextUtilities.hasTypedBeyond(answerText, prefill: prefill))
-
-                    MicButton(targetID: "sentence-answer", text: $answerText, disabled: grading)
-
-                    Button("Verwerfen") {
-                        let discard = { discardActiveSentence(draft) }
-                        if TextUtilities.hasTypedBeyond(answerText, prefill: prefill) {
-                            confirmDiscardAction = discard
-                        } else {
-                            discard()
-                        }
-                    }
-                    .buttonStyle(AppGhostButtonStyle())
-                    .disabled(grading)
-                }
-            }
-        }
-        .padding(.top, 4)
-    }
-
-    private var historyPanel: some View {
-        PanelCard {
-            Text("Frühere Übungen").font(Theme.Typography.panelTitle).foregroundStyle(Theme.text)
-            if sentences.isEmpty {
-                Text("Noch keine.").font(.system(size: 14)).foregroundStyle(Theme.muted)
-            } else {
-                VStack(spacing: 0) {
-                    ForEach(Array(sentences.enumerated()), id: \.element.id) { idx, s in
-                        if idx > 0 { Divider().overlay(Theme.border) }
-                        let isCurrent = activeDraft?.id == s.id
-                        HStack(alignment: .center, spacing: 8) {
-                            Button {
-                                app.navigate(to: .schreiben(tab: .saetze, sentenceID: s.id))
-                            } label: {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(s.title)
-                                        .font(.system(size: 14, weight: .medium))
-                                        .foregroundStyle(Theme.accent)
-                                        .lineLimit(2)
-                                        .multilineTextAlignment(.leading)
-                                    Text("\(TextUtilities.formatShortDate(s.created_at)) · \(AppConstants.sentenceShort[s.kind] ?? s.kind)\(s.done ? " · \(s.words) Wörter" : "")")
-                                        .font(.system(size: 12))
-                                        .foregroundStyle(Theme.muted)
-                                }
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                            }
-                            .buttonStyle(.plain)
-                            .pointingHandCursor()
-
-                            Text(!s.done ? "offen" : (s.errors > 0 ? "\(s.errors) Fehler" : "fehlerfrei"))
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundStyle(s.done && s.errors == 0 ? Theme.ok : Theme.muted)
-
-                            DeleteIconButton { deleteTarget = s }
-                        }
-                        .padding(.vertical, 8)
-                        .padding(.horizontal, 6)
-                        .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(isCurrent ? Theme.accentSoft : .clear))
-                    }
-                }
-            }
-        }
-    }
-
-    private func activateDraft(_ draft: SavedSentenceDraft) {
-        activeDraft = draft
-        answerText = draft.text
-        submittedResult = nil
-        submittedAnswer = ""
-        genError = nil
-        app.saveSentenceDraft(draft)
-        focusTrigger += 1
-    }
-
-    private func hasUnsavedDraft() -> Bool {
-        guard let d = activeDraft, submittedResult == nil, !grading else { return false }
-        let prefill = d.task.kind == "anfang" && !(d.task.starter ?? "").isEmpty ? "\(d.task.starter!) " : ""
-        return TextUtilities.hasTypedBeyond(answerText, prefill: prefill)
-    }
-
-    private func requestGenerate(mode: String) {
-        if hasUnsavedDraft() {
-            confirmDiscardAction = { performGenerate(mode: mode) }
-        } else {
-            performGenerate(mode: mode)
-        }
-    }
-
-    private func performGenerate(mode: String) {
-        let validMode = mode == "auto" || Self.sentenceKinds.contains(mode) ? mode : "auto"
-        app.saveString(validMode, forKey: "schreiben-satz-art")
-        let kind: String
-        if validMode == "auto" {
-            let idx = UserDefaults.standard.integer(forKey: "schreiben-satz-idx") % Self.sentenceKinds.count
-            UserDefaults.standard.set((idx + 1) % Self.sentenceKinds.count, forKey: "schreiben-satz-idx")
-            kind = Self.sentenceKinds[idx]
-        } else {
-            kind = validMode
-        }
-        let topic = topicInput.trimmingCharacters(in: .whitespacesAndNewlines)
-        generating = true
-        genError = nil
-        submittedResult = nil
-        activeDraft = nil
-
-        Task {
-            do {
-                struct Req: Encodable { let kind: String; let cefr: String; let topic: String }
-                let created: SentenceTaskCreated = try await app.api.post("/api/write/sentence/task", body: Req(kind: kind, cefr: cefr, topic: topic))
-                topicInput = ""
-                let prefill = created.task.kind == "anfang" && !(created.task.starter ?? "").isEmpty ? "\(created.task.starter!) " : ""
-                let draft = SavedSentenceDraft(id: created.id, cefr: created.cefr, task: created.task, text: prefill, retried: false)
-                activateDraft(draft)
-                await refreshList()
-            } catch {
-                genError = error
-            }
-            generating = false
-        }
-    }
-
-    private func submitSentence(_ draft: SavedSentenceDraft, prefill: String) {
-        let trimmed = answerText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !grading, submittedResult == nil, TextUtilities.hasTypedBeyond(trimmed, prefill: prefill) else { return }
-        app.dictation.cancel()
-        grading = true
-        Task {
-            do {
-                struct Req: Encodable { let id: Int64?; let task: SentenceTaskSpec; let cefr: String; let answer: String }
-                let res: SentenceGradeResponse = try await app.api.post(
-                    "/api/write/sentence/grade",
-                    body: Req(id: draft.retried ? nil : draft.id, task: draft.task, cefr: draft.cefr, answer: trimmed)
-                )
-                app.saveSentenceDraft(nil)
-                submittedAnswer = trimmed
-                submittedResult = res
-                await refreshList()
-            } catch {
-                app.showToast(error.localizedDescription, duration: 4.5)
-            }
-            grading = false
-        }
-    }
-
-    private func recheckSentence(_ res: SentenceGradeResponse) {
-        recheckBusy = true
-        Task {
-            do {
-                let updated: SentenceGradeResponse = try await app.api.post("/api/recheck", body: ["attempt_id": res.attempt_id])
-                submittedResult = updated
-                await refreshList()
-            } catch {
-                app.showToast(error.localizedDescription)
-            }
-            recheckBusy = false
-        }
-    }
-
-    private func discardActiveSentence(_ draft: SavedSentenceDraft) {
-        app.saveSentenceDraft(nil)
-        activeDraft = nil
-        answerText = ""
-        submittedResult = nil
-        if let id = draft.id, !draft.retried {
-            Task {
-                let _: OKResponse? = try? await app.api.delete("/api/write/sentences/\(id)")
-                await refreshList()
-            }
-        }
-    }
-
-    private func deleteSentence(_ s: SentenceSummary) {
-        Task {
-            do {
-                let _: OKResponse = try await app.api.delete("/api/write/sentences/\(s.id)")
-                if app.loadSentenceDraft()?.id == s.id { app.saveSentenceDraft(nil) }
-                if activeDraft?.id == s.id {
-                    activeDraft = nil
-                    answerText = ""
-                    submittedResult = nil
-                }
-                await refreshList()
-            } catch {
-                app.showToast(error.localizedDescription)
-            }
-        }
-    }
-
-    private func refreshList() async {
-        if let res: SentenceListResponse = try? await app.api.get("/api/write/sentences") {
-            sentences = res.sentences
-        }
-    }
-}
-
-struct SentencePromptContent: View {
-    let task: SentenceTaskSpec
-    let cefr: String
-    let draftText: String
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 6) {
-                Text(task.title ?? AppConstants.sentenceLabels[task.kind] ?? "Übung")
-                    .font(.system(size: 16, weight: .bold))
-                Text("· \(AppConstants.sentenceLabels[task.kind] ?? "Übung")\(cefr.isEmpty ? "" : " · \(cefr)")")
-                    .font(.system(size: 13))
-                    .foregroundStyle(.secondary)
-            }
-
-            if task.kind == "anfang" {
-                if let p = task.prompt, !p.isEmpty {
-                    Text(p).font(.system(size: 15))
-                }
-                if let starter = task.starter, !starter.isEmpty {
-                    Divider()
-                    Text("\(starter) …").font(.system(size: 16, weight: .medium))
-                }
-            } else if task.kind == "umschreiben" {
-                if let p = task.prompt, !p.isEmpty {
-                    Text(p).font(.system(size: 13.5)).foregroundStyle(.secondary)
-                }
-                if let src = task.source, !src.isEmpty {
-                    Text(src)
-                        .padding(12)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(RoundedRectangle(cornerRadius: 8).fill(Theme.panel))
-                        .overlay(Rectangle().fill(Theme.border).frame(width: 3), alignment: .leading)
-                        .textSelection(.enabled)
-                }
-                RedemittelChipsView(phrases: task.chunks ?? [], draftText: draftText, optionalLabel: true)
-            } else {
-                if let p = task.prompt, !p.isEmpty {
-                    Text(p).font(.system(size: 15))
-                }
-                RedemittelChipsView(phrases: task.chunks ?? [], draftText: draftText, optionalLabel: task.kind == "reaktion")
-            }
-        }
-    }
-}
-
-struct SentenceDetailView: View {
-    @EnvironmentObject var app: AppModel
-    let id: Int64
-    @State private var detail: SentenceDetailResponse?
-    @State private var error: Error?
-    @State private var loading = true
-    @State private var recheckBusy = false
-    @State private var retryDraft: SavedSentenceDraft?
-
-    var body: some View {
-        if let retryDraft {
-            SchreibenSaetzeView(initialItem: retryDraft)
-        } else {
-            PageContainer { _ in
-                let sub = detail.map {
-                    "\(TextUtilities.formatShortDate($0.created_at)) · \(AppConstants.sentenceShort[$0.task.kind] ?? "Sätze") · \($0.words) Wörter"
-                } ?? ""
-                PageHeader("Schreiben", subtitle: sub)
-                    .onBack { app.navigate(to: .schreiben(tab: .saetze)) }
-
-                if loading {
-                    LoadingView("Lade Übung …")
-                } else if let error {
-                    ErrorBanner(error)
-                } else if let d = detail {
-                    PanelCard {
-                        PromptBox {
-                            SentencePromptContent(task: d.task, cefr: d.cefr, draftText: d.answer ?? "")
-                        }
-                    }
-                    if let fb = d.feedback, let ans = d.answer {
-                        PanelCard {
-                            TextFeedbackView(answer: ans, feedback: fb)
-                            if let aid = d.attempt_id {
-                                Button(recheckBusy ? "Wird geprüft …" : "Neu prüfen") {
-                                    recheck(attemptID: aid)
-                                }
-                                .buttonStyle(AppGhostButtonStyle(compact: true))
-                                .padding(.leading, -8)
-                                .disabled(recheckBusy)
-                            }
-                            HStack(spacing: 10) {
-                                Button("Neue Übung") {
-                                    app.navigate(to: .schreiben(tab: .saetze))
-                                }
-                                .buttonStyle(AppPrimaryButtonStyle())
-                                Button("Nochmal versuchen") {
-                                    let prefill = d.task.kind == "anfang" && !(d.task.starter ?? "").isEmpty ? "\(d.task.starter!) " : ""
-                                    retryDraft = SavedSentenceDraft(id: d.id, cefr: d.cefr, task: d.task, text: prefill, retried: true)
-                                }
-                                .buttonStyle(AppSecondaryButtonStyle())
-                            }
-                            .padding(.top, 4)
-                        }
-                    }
-                }
-            }
-            .task(id: id) { await load() }
-        }
-    }
+    private func draftKey(_ id: Int64) -> String { "schreiben-entwurf-\(id)" }
 
     private func load() async {
-        loading = true
+        async let rows: TalkListResponse? = try? await app.api.get("/api/talk")
+        if let id = conversationID {
+            loading = true
+            error = nil
+            do {
+                show(try await app.api.get("/api/talk/\(id)"))
+            } catch {
+                self.error = error
+            }
+            loading = false
+        } else {
+            await loadQuestion()
+        }
+        if let rows = await rows { earlier = rows.conversations }
+    }
+
+    /// Shows the waiting question; waits for it while it is still being written.
+    private func loadQuestion(_ path: String = "/api/talk/question") async {
+        if conv == nil { loading = true }
         error = nil
         do {
-            let s: SentenceDetailResponse = try await app.api.get("/api/write/sentences/\(id)")
-            if s.answer == nil || s.feedback == nil {
-                let saved = app.loadSentenceDraft()
-                let prefill = s.task.kind == "anfang" && !(s.task.starter ?? "").isEmpty ? "\(s.task.starter!) " : ""
-                let text = (saved?.id == s.id && !(saved?.text.isEmpty ?? true)) ? saved!.text : prefill
-                retryDraft = SavedSentenceDraft(id: s.id, cefr: s.cefr, task: s.task, text: text, retried: false)
-            } else {
-                detail = s
+            var res: TalkQuestion = try await app.api.get(path)
+            while true {
+                questionState = res.state
+                show(res.talk)
+                loading = false
+                guard res.state == "preparing" else { break }
+                try await Task.sleep(nanoseconds: 2_000_000_000)
+                res = try await app.api.get("/api/talk/question")
             }
+        } catch is CancellationError {
         } catch {
-            self.error = error
+            if !Task.isCancelled { self.error = error }
         }
         loading = false
     }
 
-    private func recheck(attemptID: Int64) {
-        recheckBusy = true
+    private func show(_ talk: TalkDetail?) {
+        conv = talk
+        failedTurn = nil
+        draft = talk.map { app.savedString(draftKey($0.id)) } ?? ""
+        focusTrigger += 1
+        if readAloud, let talk, talk.summary == nil, let last = talk.messages.last {
+            app.speaker.speak(last.text)
+        }
+    }
+
+    private func skip() {
+        guard let id = conv?.id else { return }
+        app.dictation.cancel()
+        app.saveString("", forKey: draftKey(id))
         Task {
             do {
-                let r: SentenceGradeResponse = try await app.api.post("/api/recheck", body: ["attempt_id": attemptID])
-                detail?.feedback = r.feedback
+                let res: TalkQuestion = try await app.api.post("/api/talk/\(id)/skip")
+                questionState = res.state
+                show(res.talk)
+                if res.state == "preparing" { await loadQuestion() }
             } catch {
                 app.showToast(error.localizedDescription)
             }
-            recheckBusy = false
-        }
-    }
-}
-
-// MARK: - Schreiben → Texte
-
-struct SchreibenTexteView: View {
-    @EnvironmentObject var app: AppModel
-    private static let levels: [(String, String, String)] = [
-        ("guided", "Geführt", "Situation mit Stichpunkten"),
-        ("open", "Offen", "Frage oder Erlebnis"),
-        ("rewrite", "Umschreiben", "Einfachen A1–A2-Absatz flüssiger und präziser umschreiben"),
-    ]
-
-    @State private var cefr: String = UserDefaults.standard.string(forKey: "schreiben-niveau") ?? "B2"
-    @State private var writings: [WritingSummary] = []
-    @State private var ownTopic = ""
-    @State private var generating = false
-    @State private var genError: Error?
-
-    @State private var activeDraft: SavedWriteDraft?
-    @State private var bodyText = ""
-    @State private var insertReq: NativeTextEditor.InsertTextRequest?
-    @State private var focusTrigger = 0
-    @State private var timedMode = false
-    @State private var timerSecondsLeft = 0
-    @State private var timerTask: Task<Void, Never>?
-
-    @State private var submitting = false
-    @State private var result: WritingSubmitResponse?
-    @State private var submittedText = ""
-    @State private var recheckBusy = false
-
-    @State private var confirmDiscardAction: (() -> Void)?
-    @State private var deleteTarget: WritingSummary?
-
-    var body: some View {
-        PageContainer { width in
-            let sub = writings.isEmpty ? "" : "\(writings.count) \(writings.count == 1 ? "Text" : "Texte")"
-            PageHeader("Schreiben", subtitle: sub) {
-                SegmentedTabs(
-                    options: SchreibenTab.allCases.map { ($0, $0.label) },
-                    selection: Binding(
-                        get: { SchreibenTab.texte },
-                        set: { tab in app.navigate(to: .schreiben(tab: tab)) }
-                    )
-                )
-            } trailing: {
-                CEFRPicker(selection: $cefr)
-            }
-
-            if width >= 840 {
-                HStack(alignment: .top, spacing: 16) {
-                    mainColumn.frame(maxWidth: .infinity)
-                    historyPanel.frame(width: min(350, max(280, width * 0.31)))
-                }
-            } else {
-                VStack(alignment: .leading, spacing: 16) {
-                    mainColumn
-                    historyPanel
-                }
-            }
-        }
-        .onAppear {
-            cefr = app.savedString("schreiben-niveau", default: "B2")
-            if let saved = app.loadWriteDraft() {
-                activeDraft = saved
-                bodyText = saved.text
-            }
-        }
-        .onDisappear { timerTask?.cancel() }
-        .onChange(of: cefr) { _, v in app.saveString(v, forKey: "schreiben-niveau") }
-        .task { await refreshList() }
-        .alert("Aktuellen Entwurf verwerfen?", isPresented: Binding(get: { confirmDiscardAction != nil }, set: { if !$0 { confirmDiscardAction = nil } })) {
-            Button("Abbrechen", role: .cancel) { confirmDiscardAction = nil }
-            Button("Verwerfen", role: .destructive) {
-                let run = confirmDiscardAction
-                confirmDiscardAction = nil
-                run?()
-            }
-        }
-        .alert("Diesen Text löschen?", isPresented: Binding(get: { deleteTarget != nil }, set: { if !$0 { deleteTarget = nil } })) {
-            Button("Abbrechen", role: .cancel) { deleteTarget = nil }
-            Button("Löschen", role: .destructive) {
-                if let w = deleteTarget { deleteWriting(w) }
-                deleteTarget = nil
-            }
         }
     }
 
-    private var mainColumn: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            PanelCard {
-                Text("Neuer Text").font(Theme.Typography.panelTitle).foregroundStyle(Theme.text)
-                HStack(spacing: 8) {
-                    ForEach(Self.levels, id: \.0) { lvl, label, tip in
-                        Button(label) { requestTask(level: lvl) }
-                            .buttonStyle(AppSecondaryButtonStyle())
-                            .disabled(generating)
-                            .help(tip)
-                    }
-                    TextField("… oder eigenes Thema / freier Text (↵)", text: $ownTopic)
-                        .textFieldStyle(AppTextFieldStyle())
-                        .disabled(generating)
-                        .onSubmit {
-                            let t = ownTopic.trimmingCharacters(in: .whitespacesAndNewlines)
-                            guard !t.isEmpty else { return }
-                            let startOwn = {
-                                ownTopic = ""
-                                result = nil
-                                let draft = SavedWriteDraft(level: "own", cefr: cefr, title: t, task: t, source: "", words: [100, 200], phrases: [], text: "")
-                                activateDraft(draft)
-                            }
-                            if hasUnsavedDraft() { confirmDiscardAction = startOwn } else { startOwn() }
-                        }
-                }
-
-                if generating {
-                    LoadingView("Erstelle Aufgabe …")
-                } else if let genError {
-                    ErrorBanner(genError)
-                } else if let draft = activeDraft {
-                    activeEditorView(draft)
-                }
-            }
-
-            if let res = result {
-                PanelCard {
-                    TextFeedbackView(answer: submittedText, feedback: res.feedback)
-                    if let credited = res.credited, credited > 0 {
-                        Text("\(credited) vorgeschlagene Wendung(en) richtig benutzt – zählt als Wiederholung.")
-                            .font(.system(size: 13))
-                            .foregroundStyle(Theme.muted)
-                    }
-                    Button(recheckBusy ? "Wird geprüft …" : "Neu prüfen") {
-                        recheckWriting(res)
-                    }
-                    .buttonStyle(AppGhostButtonStyle(compact: true))
-                    .padding(.leading, -8)
-                    .disabled(recheckBusy)
-
-                    Button("Neuer Text") {
-                        activeDraft = nil
-                        bodyText = ""
-                        result = nil
-                        app.saveWriteDraft(nil)
-                    }
-                    .buttonStyle(AppPrimaryButtonStyle())
-                    .padding(.top, 4)
-                }
-            }
-        }
-    }
-
-    private func activeEditorView(_ draft: SavedWriteDraft) -> some View {
-        let locked = submitting || result != nil
-        let placeholder = draft.level == "rewrite"
-            ? "Formuliere den Absatz flüssiger und präziser neu …"
-            : "Schreib einfach los …"
-        let minW = draft.words.first ?? 80
-        let maxW = draft.words.count > 1 ? draft.words[1] : 180
-
-        return VStack(alignment: .leading, spacing: 10) {
-            PromptBox {
-                WritingPromptContent(
-                    level: draft.level,
-                    cefr: draft.cefr,
-                    title: draft.title,
-                    task: draft.task,
-                    source: draft.source,
-                    phrases: draft.phrases.map(\.de),
-                    draftText: bodyText
-                )
-            }
-
-            StyledTextEditor(
-                text: $bodyText,
-                placeholder: placeholder,
-                minHeight: 220,
-                isDisabled: locked,
-                submitOnEnter: false,
-                submitOnCmdEnter: true,
-                focusTrigger: focusTrigger,
-                insertRequest: insertReq,
-                onSubmit: { submitWriting(draft) }
-            )
-            .onChange(of: bodyText) { _, newVal in
-                guard result == nil else { return }
-                var updated = draft
-                updated.text = newVal
-                activeDraft = updated
-                app.saveWriteDraft(updated)
-            }
-
-            if !locked {
-                UmlautBar { ch in insertReq = NativeTextEditor.InsertTextRequest(ch) }
-            }
-
-            HStack {
-                Text("\(TextUtilities.wordCount(bodyText)) Wörter · Ziel \(minW)–\(maxW)")
-                    .font(Theme.Typography.caption)
-                    .foregroundStyle(Theme.muted)
-                    .monospacedDigit()
-                Spacer()
-                if timedMode && timerSecondsLeft > 0 {
-                    Text("noch \(TextUtilities.formatCountdown(timerSecondsLeft))")
-                        .font(Theme.Typography.caption)
-                        .foregroundStyle(Theme.muted)
-                        .monospacedDigit()
-                }
-            }
-
-            if result == nil {
-                HStack(spacing: 12) {
-                    Button {
-                        submitWriting(draft)
-                    } label: {
-                        if submitting {
-                            HStack(spacing: 6) {
-                                ProgressView().controlSize(.mini)
-                                Text("Wird gelesen …")
-                            }
-                        } else {
-                            Text("Abgeben ⌘↵")
-                        }
-                    }
-                    .buttonStyle(AppPrimaryButtonStyle())
-                    .disabled(submitting || bodyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-
-                    MicButton(targetID: "write-text", text: $bodyText, disabled: submitting)
-
-                    Toggle("10 Minuten", isOn: $timedMode)
-                        .toggleStyle(AppCheckboxToggleStyle(compact: true))
-                        .onChange(of: timedMode) { _, on in toggleTimer(on) }
-
-                    Button("Verwerfen") {
-                        let discard = {
-                            timerTask?.cancel()
-                            timedMode = false
-                            activeDraft = nil
-                            bodyText = ""
-                            app.saveWriteDraft(nil)
-                        }
-                        if !bodyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                            confirmDiscardAction = discard
-                        } else {
-                            discard()
-                        }
-                    }
-                    .buttonStyle(AppGhostButtonStyle())
-                    .disabled(submitting)
-                }
-            }
-        }
-        .padding(.top, 4)
-    }
-
-    private var historyPanel: some View {
-        PanelCard {
-            Text("Frühere Texte").font(Theme.Typography.panelTitle).foregroundStyle(Theme.text)
-            if writings.isEmpty {
-                Text("Noch keine.").font(.system(size: 14)).foregroundStyle(Theme.muted)
-            } else {
-                VStack(spacing: 0) {
-                    ForEach(Array(writings.enumerated()), id: \.element.id) { idx, w in
-                        if idx > 0 { Divider().overlay(Theme.border) }
-                        HStack(alignment: .center, spacing: 8) {
-                            Button {
-                                app.navigate(to: .schreiben(tab: .texte, writingID: w.id))
-                            } label: {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(w.title)
-                                        .font(.system(size: 14, weight: .medium))
-                                        .foregroundStyle(Theme.accent)
-                                        .lineLimit(2)
-                                        .multilineTextAlignment(.leading)
-                                    Text("\(TextUtilities.formatShortDate(w.created_at))\(w.level == "rewrite" ? " · Umschreiben" : "") · \(w.words) Wörter")
-                                        .font(.system(size: 12))
-                                        .foregroundStyle(Theme.muted)
-                                }
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                            }
-                            .buttonStyle(.plain)
-                            .pointingHandCursor()
-
-                            Text(w.errors > 0 ? "\(w.errors) Fehler" : "fehlerfrei")
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundStyle(w.errors == 0 ? Theme.ok : Theme.muted)
-
-                            DeleteIconButton { deleteTarget = w }
-                        }
-                        .padding(.vertical, 8)
-                    }
-                }
-            }
-        }
-    }
-
-    private func hasUnsavedDraft() -> Bool {
-        activeDraft != nil && result == nil && !submitting && !bodyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    }
-
-    private func activateDraft(_ draft: SavedWriteDraft) {
-        timerTask?.cancel()
-        timedMode = false
-        timerSecondsLeft = 0
-        activeDraft = draft
-        bodyText = draft.text
-        result = nil
-        genError = nil
-        app.saveWriteDraft(draft)
-        focusTrigger += 1
-    }
-
-    private func requestTask(level: String) {
-        if hasUnsavedDraft() {
-            confirmDiscardAction = { fetchTask(level: level) }
-        } else {
-            fetchTask(level: level)
-        }
-    }
-
-    private func fetchTask(level: String) {
-        let topic = ownTopic.trimmingCharacters(in: .whitespacesAndNewlines)
-        generating = true
-        genError = nil
-        result = nil
-        activeDraft = nil
+    private func startTopic() {
+        let text = topic.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, !starting, !busy else { return }
+        starting = true
+        topicError = nil
         Task {
             do {
-                struct Req: Encodable { let level: String; let cefr: String; let topic: String }
-                let t: WritingTaskResponse = try await app.api.post("/api/write/task", body: Req(level: level, cefr: cefr, topic: topic))
-                if !topic.isEmpty { ownTopic = "" }
-                let draft = SavedWriteDraft(
-                    level: level,
-                    cefr: cefr,
-                    title: t.title,
-                    task: t.task,
-                    source: t.source ?? "",
-                    words: t.words,
-                    phrases: (t.phrases ?? []).filter { !$0.de.isEmpty },
-                    text: ""
-                )
-                activateDraft(draft)
+                let res: TalkDetail = try await app.api.post("/api/talk", body: ["topic": text])
+                topic = ""
+                app.navigate(to: .schreiben(id: res.id))
             } catch {
-                genError = error
+                topicError = error
             }
-            generating = false
+            starting = false
         }
     }
 
-    private func toggleTimer(_ on: Bool) {
-        timerTask?.cancel()
-        timerTask = nil
-        guard on else { timerSecondsLeft = 0; return }
-        timerSecondsLeft = 10 * 60
-        timerTask = Task {
-            while timerSecondsLeft > 0 && !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 1_000_000_000)
-                guard !Task.isCancelled else { return }
-                timerSecondsLeft -= 1
-            }
-            if !Task.isCancelled && timerSecondsLeft == 0 {
-                app.showToast("Zeit um – du kannst weiterschreiben oder abgeben", duration: 5.0)
-            }
-        }
-    }
-
-    private func submitWriting(_ draft: SavedWriteDraft) {
-        let text = bodyText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !submitting, result == nil, !text.isEmpty else { return }
+    private func send(retry: String? = nil) {
+        let text = (retry ?? draft).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let id = conv?.id, !text.isEmpty, !busy else { return }
         app.dictation.cancel()
-        timerTask?.cancel()
-        submitting = true
+        sending = true
+        failedTurn = nil
+        if retry == nil { draft = "" }
+        pendingText = text
+        slowNote = false
+        slowTask?.cancel()
+        slowTask = Task {
+            try? await Task.sleep(nanoseconds: 20_000_000_000)
+            if !Task.isCancelled { slowNote = true }
+        }
         Task {
             do {
-                struct Req: Encodable {
-                    let level: String; let cefr: String; let title: String; let task: String
-                    let source: String; let text: String; let phrases: [WritingPhrase]
+                let res: TalkSayResponse = try await app.api.post("/api/talk/\(id)/say", body: ["text": text])
+                if conv?.id == id {
+                    conv?.messages.append(TalkMessage(localID: UUID().uuidString, role: "learner", text: text, feedback: res.feedback))
+                    conv?.messages.append(TalkMessage(localID: UUID().uuidString, role: "partner", text: res.reply, feedback: nil))
+                    if readAloud { app.speaker.speak(res.reply) }
                 }
-                let res: WritingSubmitResponse = try await app.api.post(
-                    "/api/write",
-                    body: Req(level: draft.level, cefr: draft.cefr, title: draft.title, task: draft.task, source: draft.source, text: bodyText, phrases: draft.phrases)
-                )
-                app.saveWriteDraft(nil)
-                submittedText = bodyText
-                result = res
-                await refreshList()
+                if let rows: TalkListResponse = try? await app.api.get("/api/talk") { earlier = rows.conversations }
+            } catch {
+                if conv?.id == id { failedTurn = FailedTurn(text: text, error: error) }
+            }
+            pendingText = nil
+            slowTask?.cancel()
+            slowNote = false
+            sending = false
+            focusTrigger += 1
+        }
+    }
+
+    private func recheck(attemptID: Int64, index: Int) {
+        guard let id = conv?.id else { return }
+        recheckingAttemptID = attemptID
+        Task {
+            do {
+                let r: TalkRecheckResponse = try await app.api.post("/api/recheck", body: ["attempt_id": attemptID])
+                if var c = conv, c.id == id, index < c.messages.count {
+                    c.messages[index].feedback = r.feedback
+                    conv = c
+                }
+            } catch {
+                app.showToast(error.localizedDescription)
+            }
+            recheckingAttemptID = nil
+        }
+    }
+
+    private func evaluate() {
+        guard let id = conv?.id, !busy else { return }
+        app.dictation.cancel()
+        ending = true
+        Task {
+            do {
+                let res: TalkEndResponse = try await app.api.post("/api/talk/\(id)/end")
+                if conv?.id == id { conv?.summary = res.summary }
+                app.saveString("", forKey: draftKey(id))
             } catch {
                 app.showToast(error.localizedDescription, duration: 4.5)
             }
-            submitting = false
+            ending = false
         }
     }
 
-    private func recheckWriting(_ res: WritingSubmitResponse) {
-        recheckBusy = true
+    private func delete(_ c: TalkSummaryRow) {
         Task {
             do {
-                let updated: WritingSubmitResponse = try await app.api.post("/api/recheck", body: ["attempt_id": res.attempt_id])
-                result = updated
-                await refreshList()
+                let _: OKResponse = try await app.api.delete("/api/talk/\(c.id)")
+                app.saveString("", forKey: draftKey(c.id))
+                earlier.removeAll { $0.id == c.id }
+                if c.id == conversationID { app.navigate(to: .schreiben()) }
             } catch {
                 app.showToast(error.localizedDescription)
-            }
-            recheckBusy = false
-        }
-    }
-
-    private func deleteWriting(_ w: WritingSummary) {
-        Task {
-            do {
-                let _: OKResponse = try await app.api.delete("/api/write/\(w.id)")
-                await refreshList()
-            } catch {
-                app.showToast(error.localizedDescription)
-            }
-        }
-    }
-
-    private func refreshList() async {
-        if let res: WritingListResponse = try? await app.api.get("/api/write") {
-            writings = res.writings
-        }
-    }
-}
-
-struct WritingPromptContent: View {
-    let level: String
-    let cefr: String
-    let title: String
-    let task: String
-    let source: String
-    let phrases: [String]
-    let draftText: String
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            if level == "rewrite" || !source.isEmpty {
-                HStack(spacing: 6) {
-                    Text(title).font(.system(size: 16, weight: .bold))
-                    Text("· Umschreiben\(cefr.isEmpty ? "" : " · \(cefr)")")
-                        .font(.system(size: 13))
-                        .foregroundStyle(.secondary)
-                }
-                if !task.isEmpty {
-                    Text(task).font(.system(size: 13.5)).foregroundStyle(.secondary)
-                }
-                Text(source)
-                    .padding(12)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(RoundedRectangle(cornerRadius: 8).fill(Theme.panel))
-                    .overlay(Rectangle().fill(Theme.border).frame(width: 3), alignment: .leading)
-                    .textSelection(.enabled)
-                RedemittelChipsView(phrases: phrases, draftText: draftText, optionalLabel: true)
-            } else {
-                HStack(spacing: 6) {
-                    Text(title).font(.system(size: 16, weight: .bold))
-                    if !cefr.isEmpty {
-                        Text("· \(cefr)").font(.system(size: 13)).foregroundStyle(.secondary)
-                    }
-                }
-                Text(task).font(.system(size: 15))
-                RedemittelChipsView(phrases: phrases, draftText: draftText)
             }
         }
     }
 }
 
-struct WritingDetailView: View {
-    @EnvironmentObject var app: AppModel
-    let id: Int64
-    @State private var detail: WritingDetailResponse?
-    @State private var error: Error?
-    @State private var loading = true
-    @State private var recheckBusy = false
+// MARK: - Bubbles
+
+private enum BubbleShape {
+    static let partner = UnevenRoundedRectangle(
+        topLeadingRadius: 16, bottomLeadingRadius: 5, bottomTrailingRadius: 16, topTrailingRadius: 16, style: .continuous
+    )
+    static let learner = UnevenRoundedRectangle(
+        topLeadingRadius: 16, bottomLeadingRadius: 16, bottomTrailingRadius: 5, topTrailingRadius: 16, style: .continuous
+    )
+}
+
+private struct LearnerBubble: View {
+    let text: String
+    var color: Color = Theme.accentSoft
 
     var body: some View {
-        PageContainer { _ in
-            let sub = detail.map {
-                "\(TextUtilities.formatShortDate($0.created_at))\($0.level == "rewrite" ? " · Umschreiben" : "") · \($0.words) Wörter"
-            } ?? ""
-            PageHeader("Schreiben", subtitle: sub)
-                .onBack { app.navigate(to: .schreiben(tab: .texte)) }
+        HStack {
+            Spacer(minLength: 60)
+            Text(text)
+                .font(.system(size: 15.5))
+                .foregroundStyle(Theme.text)
+                .lineSpacing(3)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 9.5)
+                .background(BubbleShape.learner.fill(color))
+                .frame(maxWidth: 680, alignment: .trailing)
+        }
+    }
+}
 
-            if loading {
-                LoadingView("Lade Text …")
-            } else if let error {
-                ErrorBanner(error)
-            } else if let w = detail {
-                PanelCard {
-                    PromptBox {
-                        WritingPromptContent(level: w.level, cefr: w.cefr ?? "", title: w.title, task: w.task, source: w.source ?? "", phrases: [], draftText: w.text)
-                    }
-                }
-                PanelCard {
-                    TextFeedbackView(answer: w.text, feedback: w.feedback)
-                    if let aid = w.attempt_id {
-                        Button(recheckBusy ? "Wird geprüft …" : "Neu prüfen") {
-                            recheck(attemptID: aid)
-                        }
-                        .buttonStyle(AppGhostButtonStyle(compact: true))
-                        .padding(.leading, -8)
-                        .disabled(recheckBusy)
-                    }
-                    Button("Neuer Text") {
-                        app.navigate(to: .schreiben(tab: .texte))
-                    }
-                    .buttonStyle(AppPrimaryButtonStyle())
-                    .padding(.top, 4)
-                }
+private struct TypingDotsBubble: View {
+    @State private var phase = 0
+
+    var body: some View {
+        HStack(spacing: 5) {
+            ForEach(0..<3, id: \.self) { idx in
+                Circle()
+                    .fill(Theme.muted)
+                    .frame(width: 7, height: 7)
+                    .opacity(phase == idx ? 1.0 : 0.32)
+                    .offset(y: phase == idx ? -2.5 : 0)
             }
         }
-        .task(id: id) { await load() }
-    }
-
-    private func load() async {
-        loading = true
-        error = nil
-        do {
-            detail = try await app.api.get("/api/write/\(id)")
-        } catch {
-            self.error = error
-        }
-        loading = false
-    }
-
-    private func recheck(attemptID: Int64) {
-        recheckBusy = true
-        Task {
-            do {
-                let r: WritingSubmitResponse = try await app.api.post("/api/recheck", body: ["attempt_id": attemptID])
-                detail?.feedback = r.feedback
-            } catch {
-                app.showToast(error.localizedDescription)
+        .padding(.horizontal, 15)
+        .padding(.vertical, 13)
+        .background(BubbleShape.partner.fill(Theme.field))
+        .overlay(BubbleShape.partner.stroke(Theme.border, lineWidth: 1))
+        .task {
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 300_000_000)
+                withAnimation(.easeInOut(duration: 0.24)) { phase = (phase + 1) % 3 }
             }
-            recheckBusy = false
         }
     }
 }

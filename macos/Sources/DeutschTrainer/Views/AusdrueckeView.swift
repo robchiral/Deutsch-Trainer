@@ -28,7 +28,7 @@ struct VocabIndex {
     }
 }
 
-struct EigeneKartenView: View {
+struct AusdrueckeView: View {
     @EnvironmentObject var app: AppModel
     @State private var cards = VocabIndex([])
     @State private var visible: (active: [VocabCard], archived: [VocabCard]) = ([], [])
@@ -59,7 +59,7 @@ struct EigeneKartenView: View {
     var body: some View {
         PageContainer { width in
             let sub = "\(cards.activeCount) aktiv\(cards.archivedCount == 0 ? "" : " · \(cards.archivedCount) sicher gelernt")"
-            PageHeader("Eigene Karten", subtitle: loading ? "" : sub) {
+            PageHeader("Ausdrücke", subtitle: loading ? "" : sub) {
                 if cards.activeCount > 0 {
                     Button("Üben") {
                         app.navigate(to: .ueben(filter: .formen, formSet: "wortschatz"))

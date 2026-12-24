@@ -128,7 +128,7 @@ fn resolve(st: &AppState, personal: &[Form], cards: &HashMap<String, db::Card>, 
         return Some(Meta { label: item.title.clone(), group: "Grammatik", sub: item.category.clone(), topic: item.id.clone(), form: None });
     }
     let f = st.forms.get(target).or_else(|| personal.iter().find(|f| f.id == target))?.clone();
-    let sub = st.forms.sets.iter().find(|s| s.set == f.set).map_or_else(|| "Eigene Karten".to_string(), |s| s.title.clone());
+    let sub = st.forms.sets.iter().find(|s| s.set == f.set).map_or_else(|| "Ausdrücke".to_string(), |s| s.title.clone());
     Some(Meta { label: f.label(), group: "Formen", sub, topic: f.item.clone(), form: Some(f) })
 }
 

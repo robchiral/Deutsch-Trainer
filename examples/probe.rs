@@ -7,7 +7,8 @@
 //! cases of plan and paid models (free tiers stay sequential because of their rate limits).
 //! `PROBE_ONLY=<substr>` runs matching cases with full output; `samples` prints generation
 //! samples only; `folgeaufgaben` prints post-miss follow-up tasks only; `hartnaeckig` prints Hartnäckig rounds only;
-//! `aufgaben` prints AI tasks in Üben only; `ausdruecke` scores automatic phrase cards (selection, duplicates, blind check).
+//! `aufgaben` prints AI tasks in Üben only; `ausdruecke` scores automatic phrase cards (selection, duplicates, blind check);
+//! `fragen` prints waiting questions and openings for the Schreiben page.
 
 #![allow(dead_code)]
 
@@ -29,14 +30,12 @@ mod util;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use prompts::{BacktranslationFeedback, DrillFeedback, ErrorItem, GeneratedExercise, GeneratedPassage, PhraseCard, TalkCheck, WritingFeedback};
+use prompts::{BacktranslationFeedback, DrillFeedback, ErrorItem, GeneratedExercise, GeneratedPassage, PhraseCard, TalkCheck, TalkQuestions, TalkSetup};
 
 enum Kind {
     Drill { item: &'static str, prompt: &'static str, reference: &'static str },
     Back { english: &'static str, original: &'static str },
-    /// Schreiben: every change in 'corrected' must be explained by an error entry.
-    Write { task: &'static str, level: &'static str },
-    /// Gespräch single-message recheck: every change in `corrected` must be explained.
+    /// Schreiben (one message): every change in `corrected` must be explained by an error entry.
     Talk { scenario: &'static str, history: &'static str },
     /// Hartnäckig: the own sentence closing a round.
     Stubborn { muster: &'static str, erklaerung: &'static str, task: &'static str, beispiel: &'static str },
@@ -155,10 +154,9 @@ fn cases() -> Vec<Case> {
                 original: "Viele nehmen inzwischen das Fahrrad, statt mit dem Auto zu fahren." },
             "Viele Leute nehmen jetzt das Fahrrad statt fahren.", None, &["zu fahren"], &[], false)
     });
-    v.push(c("schreiben-alle-fehler", Kind::Write {
-            task: "Sie haben online einen Schreibtisch bestellt, der beschädigt und mehrere Tage später als angekündigt angekommen \
-                ist. Schreiben Sie dem Kundenservice eine E-Mail mit 60–100 Wörtern, um eine Lösung zu erreichen.",
-            level: "B1" },
+    v.push(c("schreiben-lang-alle-fehler", Kind::Talk {
+            scenario: "Der Schreibtisch, den die lernende Person online bestellt hat, kam beschädigt und verspätet an.",
+            history: "Partner: Guten Tag, hier ist der Kundenservice. Was ist mit Ihrer Lieferung passiert und was wünschen Sie sich von uns?" },
         "Lieber Kundenservice,\nIch habe vor zwei Wochen auf Ihrer Webseite einen Schreibtisch bestellt. Wenn ich die Bestellung \
         aufgegeben habe, war die Lieferungseinschätzung nur 3 Tagen. Aber der Schreibtisch war nur gestern geliefert. Außerdem wenn \
         ich das Packet geöffnet hat, habe ich entgedeckt, dass der Schreibtisch beschädigt ist. Einer der vier Tischbeinen war in \
@@ -166,7 +164,7 @@ fn cases() -> Vec<Case> {
         können, oder vielleicht einen Austausch bieten. Egal was Sie entscheidet, ich bitte Sie, mir bis zum Morgen Bescheid geben.\n\
         Beste Grüße,\nAlex",
         None, &["Als ich", "Paket", "entdeckt", "Tischbeine", "Bescheid zu geben"], &["entgedeckt", "Tischbeinen"], false));
-    v.push(c("gespraech-alle-fehler", Kind::Talk {
+    v.push(c("schreiben-kurz-alle-fehler", Kind::Talk {
             scenario: "Chatting with a colleague about the weekend.",
             history: "Partner: Und, was hast du am Wochenende gemacht?" },
         "Gestern ich bin in Kino gegangen mit meine Freundin, und die Leute hat die ganze Zeit laut gesprochen.",
@@ -205,7 +203,7 @@ struct Outcome {
 fn score(case: &Case, target: Option<&str>, meaning: Option<bool>, corrected: &str, errors: &[ErrorItem]) -> (usize, usize, Vec<String>) {
     let n_errors = errors.len();
     let mut checks: Vec<(bool, String)> = Vec::new();
-    if matches!(case.kind, Kind::Write { .. } | Kind::Talk { .. }) {
+    if matches!(case.kind, Kind::Talk { .. }) {
         let open = unexplained(case.answer, corrected, errors);
         checks.push((open.is_empty(), format!("{n_errors} errors, unexplained: {}", open.join(", "))));
     }
@@ -320,7 +318,7 @@ async fn run_case(llm: &llm::Llm, cur: &curriculum::Curriculum, spec: &str, case
             })
         }
         Kind::Talk { scenario, history } => {
-            let (system, user) = prompts::talk_check(scenario, "Gesprächspartner", "B2", history, case.answer, cur.tag_list());
+            let (system, user) = prompts::talk_check(scenario, "Bekannte", "B2", history, case.answer, cur.tag_list());
             ask::<TalkCheck>(llm, spec, &system, &user, 0.1).await.map(|(fb, secs)| {
                 let (passed, total, fails) = score(case, None, None, &fb.corrected, &fb.errors);
                 let errors: Vec<String> = fb.errors.iter().map(|e| format!("{} → {} [{}]", e.wrong, e.right, e.tag)).collect();
@@ -331,14 +329,6 @@ async fn run_case(llm: &llm::Llm, cur: &curriculum::Curriculum, spec: &str, case
             let (system, user) = prompts::stubborn_sentence_grade(muster, erklaerung, task, beispiel, case.answer, cur.tag_list());
             ask::<DrillFeedback>(llm, spec, &system, &user, 0.1).await.map(|(fb, secs)| {
                 let (passed, total, fails) = score(case, Some(&fb.target), fb.meaning_ok, &fb.corrected, &fb.errors);
-                let errors: Vec<String> = fb.errors.iter().map(|e| format!("{} → {} [{}]", e.wrong, e.right, e.tag)).collect();
-                Outcome { passed, total, secs, detail: format!("{} | errors: {} | corrected: {}", fails.join(", "), errors.join("; "), fb.corrected) }
-            })
-        }
-        Kind::Write { task, level } => {
-            let (system, user) = prompts::writing_grade(task, case.answer, "", cur.tag_list(), level);
-            ask::<WritingFeedback>(llm, spec, &system, &user, 0.2).await.map(|(fb, secs)| {
-                let (passed, total, fails) = score(case, None, None, &fb.corrected, &fb.errors);
                 let errors: Vec<String> = fb.errors.iter().map(|e| format!("{} → {} [{}]", e.wrong, e.right, e.tag)).collect();
                 Outcome { passed, total, secs, detail: format!("{} | errors: {} | corrected: {}", fails.join(", "), errors.join("; "), fb.corrected) }
             })
@@ -480,6 +470,34 @@ fn json_without(v: &serde_json::Value, keys: &[&str]) -> serde_json::Value {
         }
     }
     v
+}
+
+/// Waiting questions and openings for own topics on the Schreiben page.
+async fn question_samples(llm: &llm::Llm, spec: &str) -> Vec<String> {
+    let line = |s: &TalkSetup| format!("    {} ({}){}\n      {}", s.title, s.role, if s.context.is_empty() { String::new() } else { format!(" [{}]", s.context) }, s.opening);
+    let mut lines = Vec::new();
+    let mut avoid: Vec<String> = Vec::new();
+    for themes in [["Essen und Kochen", "Behörden und Bürokratie", "Medien und Nachrichten"], ["Arbeit und Beruf", "Geschichte", "Kundenservice und Beschwerden"]] {
+        let (system, user) = prompts::talk_questions(3, &themes, "B2", &avoid);
+        match ask::<TalkQuestions>(llm, spec, &system, &user, 0.9).await {
+            Ok((q, secs)) => {
+                lines.push(format!("  [Fragen, {secs:.1}s]"));
+                lines.extend(q.questions.iter().map(line));
+                avoid.extend(q.questions.iter().map(|s| format!("{}: {}", s.title, s.opening)));
+            }
+            Err(e) => lines.push(format!("  [Fragen] ERROR {e:#}")),
+        }
+        tokio::time::sleep(pacing(spec)).await;
+    }
+    for topic in ["Homeoffice", "Vermieter anrufen, weil die Heizung kaputt ist"] {
+        let (system, user) = prompts::talk_open(topic, "B2", &[]);
+        match ask::<TalkSetup>(llm, spec, &system, &user, 0.8).await {
+            Ok((s, secs)) => lines.push(format!("  [Eigenes Thema: {topic}, {secs:.1}s]\n{}", line(&s))),
+            Err(e) => lines.push(format!("  [{topic}] ERROR {e:#}")),
+        }
+        tokio::time::sleep(pacing(spec)).await;
+    }
+    lines
 }
 
 async fn generation_samples(llm: &llm::Llm, cur: &curriculum::Curriculum, spec: &str) -> Vec<String> {
@@ -700,6 +718,7 @@ async fn main() -> anyhow::Result<()> {
                 "hartnaeckig" => stubborn_samples(&llm, &cur, &spec).await,
                 "aufgaben" => drill_samples(llm.clone(), cur.clone(), &spec).await,
                 "ausdruecke" => phrase_samples(&llm, &spec).await,
+                "fragen" => question_samples(&llm, &spec).await,
                 _ => Vec::new(),
             };
             (results, samples)

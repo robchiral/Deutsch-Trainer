@@ -69,27 +69,16 @@ fn budget_ok_db(
     Ok(true)
 }
 
-/// Today's usage per model plus the state of each token budget, for the settings page.
+/// Today's state of each token budget, for the settings page.
 pub fn usage_report(conn: &Connection, s: &Settings) -> Result<Value> {
     let now = util::now();
     let calls = db::calls_since(conn, now - 2 * 86_400)?;
-    let mut models: std::collections::BTreeMap<String, (i64, i64)> = Default::default();
-    for (model, ts, requests, tokens) in &calls {
-        if *ts >= window_start(model, now) {
-            let e = models.entry(model.clone()).or_default();
-            e.0 += *requests;
-            e.1 += *tokens;
-        }
-    }
     let mut budgets = Vec::new();
     for (key, &budget) in &s.token_budgets {
         let used = used_for_key(&calls, key, now);
         budgets.push(json!({ "key": key, "budget": budget, "used": used, "active": used + budget_reserve(budget) <= budget as i64 }));
     }
-    Ok(json!({
-        "models": models.into_iter().map(|(m, (r, t))| json!({ "model": m, "requests": r, "tokens": t })).collect::<Vec<_>>(),
-        "budgets": budgets,
-    }))
+    Ok(json!({ "budgets": budgets }))
 }
 
 /// Shared entry point for all AI grading: run the prompt, then normalize via `tidy_feedback`.
@@ -252,15 +241,9 @@ fn tidy_card(mut c: PhraseCard, fallback_de: &str) -> PhraseCard {
     if c.de.trim().is_empty() {
         c.de = fallback_de.trim().to_string();
     }
-    let g = prompts::tidy_gloss(Gloss { en: c.en, de: c.de, satz: c.satz, antworten: c.antworten, ..Default::default() });
+    let g = prompts::tidy_gloss(Gloss { en: c.en, de: c.de, satz: c.satz, antworten: c.antworten });
     (c.en, c.de, c.satz, c.antworten) = (g.en, g.de, g.satz, g.antworten);
     c
-}
-
-/// Builds a cloze card for a reading lookup; falls back to asking for the whole expression.
-pub async fn phrase_card(st: &AppState, phrase: &str, sentence: &str) -> Result<PhraseCard> {
-    let (system, user) = prompts::phrase_card(phrase, sentence);
-    Ok(tidy_card(ask_fast(st, &system, &user, 0.2).await?, phrase))
 }
 
 /// Builds a custom cloze card from feedback ("+ Karte") for grammar concepts or idioms.

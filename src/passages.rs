@@ -105,12 +105,12 @@ pub struct GenRequest {
 /// State of today's sentences: `ready` (open or started, also left over from an earlier day), `done` for today,
 /// or `open` – still to be written.
 pub fn daily_state(conn: &rusqlite::Connection, now: i64) -> Result<Value> {
-    let (state, id, done, total) = match db::latest_daily(conn)? {
-        Some(s) if s.done < s.total => ("ready", Some(s.id), s.done, s.total),
-        Some(s) if s.last_answer.is_some_and(|t| t >= util::day_bounds(now).0) => ("done", Some(s.id), s.done, s.total),
-        _ => ("open", None, 0, DAILY_SENTENCES as i64),
+    let (state, id, done, total, next) = match db::latest_daily(conn)? {
+        Some(s) if s.done < s.total => ("ready", Some(s.id), s.done, s.total, s.next),
+        Some(s) if s.last_answer.is_some_and(|t| t >= util::day_bounds(now).0) => ("done", Some(s.id), s.done, s.total, None),
+        _ => ("open", None, 0, DAILY_SENTENCES as i64, None),
     };
-    Ok(json!({ "state": state, "id": id, "done": done, "total": total }))
+    Ok(json!({ "state": state, "id": id, "done": done, "total": total, "next": next }))
 }
 
 /// Writes today's sentences in the background unless they exist; true while they are being written.

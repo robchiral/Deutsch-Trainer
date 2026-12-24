@@ -1,6 +1,5 @@
 mod ai;
 mod api;
-mod articles;
 mod bank;
 mod bank_api;
 mod chatgpt;
@@ -17,11 +16,9 @@ mod llm;
 mod passages;
 mod phrases;
 mod prompts;
-mod reading;
 mod stubborn;
 mod text;
 mod util;
-mod writing;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -174,11 +171,14 @@ async fn main() -> anyhow::Result<()> {
     let chatgpt = Arc::new(chatgpt::ChatGpt::load(auth_path)?);
     let keys = llm::Keys::load(&keys_path)?;
     if !keys.any() && !chatgpt.active() {
-        eprintln!("Hinweis: Kein API-Schlüssel gesetzt und nicht mit ChatGPT angemeldet – Schreiben, Gespräch, Lesen, Rückübersetzung und die KI-Aufgaben in Üben brauchen eins von beiden (Einstellungen → KI).");
+        eprintln!("Hinweis: Kein API-Schlüssel gesetzt und nicht mit ChatGPT angemeldet – Schreiben, Rückübersetzung und die KI-Aufgaben in Üben brauchen eins von beiden (Einstellungen → KI).");
     }
     let requested_port: u16 = std::env::var("PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(3000);
 
     let cur = curriculum::Curriculum::load()?;
+    if let Err(e) = db::backup_before_upgrade(&db_path) {
+        eprintln!("Sicherung vor dem Update fehlgeschlagen: {e:#}");
+    }
     let conn = db::open(&db_path).with_context(|| format!("Datenbank {db_path} öffnen"))?;
     db::sync_cards(&conn, &cur)?;
     let today = chrono::Local::now().format("%Y-%m-%d").to_string();
@@ -248,6 +248,7 @@ async fn main() -> anyhow::Result<()> {
     tokio::spawn(api::auto_fit(state.clone()));
     error_practice::maybe_spawn_curate(state.clone());
     passages::maybe_prepare_daily(&state);
+    conversation::maybe_prepare(&state, false);
     let shutdown = Arc::new(Notify::new());
     // When launched by the Mac app, exit if the parent dies (reparented to launchd).
     #[cfg(unix)]
@@ -336,8 +337,8 @@ mod smoke {
             "/api/forms/next?n=5".into(), "/api/forms/next?n=5&mode=ahead".into(), "/api/forms/overview".into(),
             "/api/errors/history".into(), "/api/error-practice/overview".into(), "/api/stubborn".into(),
             "/api/error-practice/next".into(), "/api/error-practice/next?extra=true".into(), "/api/error-practice/next?extra=1".into(),
-            "/api/write".into(), "/api/write/sentences".into(), "/api/vocab".into(), "/api/passages".into(), "/api/daily".into(), "/api/chatgpt".into(),
-            "/api/talk".into(), "/api/talk/scenarios".into(), "/api/level".into(), "/api/read".into(), "/api/backups".into(),
+            "/api/vocab".into(), "/api/passages".into(), "/api/daily".into(), "/api/chatgpt".into(),
+            "/api/talk".into(), "/api/talk/question".into(), "/api/level".into(), "/api/backups".into(),
         ];
         for path in &pages {
             let r = http.get(format!("{base}{path}")).send().await.unwrap();
@@ -346,7 +347,6 @@ mod smoke {
         let stats_resp: serde_json::Value = http.get(format!("{base}/api/stats")).send().await.unwrap().json().await.unwrap();
         assert!(stats_resp["forms_counts"]["due"].is_number() && stats_resp["forms_progress"]["total"].is_number());
         assert_eq!(stats_resp["error_practice_open"], 0);
-        assert!(stats_resp["open_passage"].is_null());
         let zero_forms: serde_json::Value = http.get(format!("{base}/api/forms/next?n=0")).send().await.unwrap().json().await.unwrap();
         assert!(zero_forms["items"].as_array().unwrap().is_empty() && zero_forms["counts"]["due"].is_number());
 
@@ -357,7 +357,7 @@ mod smoke {
         let id = format!("wortschatz:{}", v["id"]);
         let next: serde_json::Value = http.get(format!("{base}/api/forms/next?set=wortschatz&n=3")).send().await.unwrap().json().await.unwrap();
         assert_eq!(next["items"][0]["id"], id.as_str());
-        assert_eq!(next["set_title"], "Eigene Karten");
+        assert_eq!(next["set_title"], "Ausdrücke");
         let res = post("/api/forms/answer", serde_json::json!({ "form_id": id, "answer": { "text": "darauf hinweisen" }, "ms": 3000 })).await.unwrap();
         assert!(res.status().is_success(), "answer: {}", res.status());
         let res: serde_json::Value = res.json().await.unwrap();
@@ -366,7 +366,6 @@ mod smoke {
         assert!(undo.status().is_success());
 
         let settings_resp: serde_json::Value = http.get(format!("{base}/api/settings")).send().await.unwrap().json().await.unwrap();
-        assert_eq!(settings_resp["article_sources"].as_array().unwrap().len(), articles::source_ids().len());
         assert_eq!(settings_resp["api_keys"]["openai"]["set"], false);
 
         // API keys: save via Settings, verify masked status, then clear.
@@ -380,25 +379,6 @@ mod smoke {
         put_body["api_keys"] = serde_json::json!({ "openai": "" });
         let cleared: serde_json::Value = http.put(format!("{base}/api/settings")).json(&put_body).send().await.unwrap().json().await.unwrap();
         assert_eq!(cleared["api_keys"]["openai"]["set"], false);
-
-        // Reading: cached explanations and prepped texts return immediately without AI.
-        db::cache_put(&state_db, "lesen:Das spielt eine Rolle.|Rolle", r#"{"de":"eine Rolle spielen","en":"to matter"}"#, 0).unwrap();
-        let hit = post("/api/read/explain", serde_json::json!({ "sentence": "Das spielt eine Rolle.", "phrase": "Rolle" })).await.unwrap();
-        assert!(hit.status().is_success(), "explain: {}", hit.status());
-        assert_eq!(hit.json::<serde_json::Value>().await.unwrap()["de"], "eine Rolle spielen");
-        let rd: serde_json::Value = post("/api/read", serde_json::json!({ "title": "Probe", "text": "Erster Absatz mit genug Wörtern.\n\nZweiter Absatz zum Lesen." }))
-            .await
-            .unwrap()
-            .json()
-            .await
-            .unwrap();
-        let rid = rd["id"].as_i64().unwrap();
-        state_db.execute("UPDATE readings SET prep = ?2 WHERE id = ?1", rusqlite::params![rid, r#"{"drop_paragraphs":[],"glosses":[],"reaction_prompt":"Stimmst du zu?","reaction_phrases":[]}"#]).unwrap();
-        let got: serde_json::Value = http.get(format!("{base}/api/read/{rid}")).send().await.unwrap().json().await.unwrap();
-        assert_eq!(got["paragraphs"].as_array().unwrap().len(), 2);
-        assert_eq!(got["prep"]["reaction_prompt"], "Stimmst du zu?");
-        let prep_hit: serde_json::Value = post(&format!("/api/read/{rid}/prepare"), serde_json::json!({})).await.unwrap().json().await.unwrap();
-        assert_eq!(prep_hit["prep"]["reaction_prompt"], "Stimmst du zu?");
 
         // Hartnäckig: wrong on three mornings (right minutes later) makes a form stubborn; a prepared round runs without AI.
         let now = util::now();
@@ -437,12 +417,24 @@ mod smoke {
         let ov: serde_json::Value = http.get(format!("{base}/api/stubborn")).send().await.unwrap().json().await.unwrap();
         assert!(ov["items"].as_array().unwrap().is_empty(), "{ov}");
 
-        // Deletion endpoints for writings and conversations.
-        state_db.execute("INSERT INTO writings (created_at, level, title, task, text, feedback, words, cefr) VALUES (1, 'guided', 'T', 'T', 'Wort eins zwei drei vier fünf', '{}', 6, 'B2')", []).unwrap();
-        let wid = state_db.last_insert_rowid();
-        assert!(http.delete(format!("{base}/api/write/{wid}")).send().await.unwrap().status().is_success());
-        let conv = post("/api/talk", serde_json::json!({ "category": "frei", "cefr": "B2" })).await.unwrap().json::<serde_json::Value>().await.unwrap();
-        let cid = conv["id"].as_i64().unwrap();
+        // Schreiben: a waiting question is served, can be skipped, and never shows up in the history unanswered.
+        let q: serde_json::Value = http.get(format!("{base}/api/talk/question")).send().await.unwrap().json().await.unwrap();
+        assert_eq!((q["state"].as_str(), q["talk"].is_null()), (Some("off"), true), "{q}");
+        for title in ["Eins", "Zwei"] {
+            state_db.execute(
+                "INSERT INTO conversations (created_at, scenario, cefr, messages, setup) VALUES (1, 'frage', 'B2', ?1, ?2)",
+                rusqlite::params![r#"[{"role":"partner","text":"Was kochst du gern?"}]"#, serde_json::json!({ "title": title }).to_string()],
+            ).unwrap();
+        }
+        let q: serde_json::Value = http.get(format!("{base}/api/talk/question")).send().await.unwrap().json().await.unwrap();
+        assert_eq!((q["state"].as_str(), q["talk"]["title"].as_str()), (Some("ready"), Some("Eins")), "{q}");
+        let cid = q["talk"]["id"].as_i64().unwrap();
+        let q: serde_json::Value = post(&format!("/api/talk/{cid}/skip"), serde_json::json!({})).await.unwrap().json().await.unwrap();
+        assert_eq!(q["talk"]["title"], "Zwei", "{q}");
+        let list: serde_json::Value = http.get(format!("{base}/api/talk")).send().await.unwrap().json().await.unwrap();
+        assert!(list["conversations"].as_array().unwrap().is_empty(), "{list}");
+        assert_eq!(post("/api/talk", serde_json::json!({ "topic": " " })).await.unwrap().status(), reqwest::StatusCode::BAD_REQUEST);
+        assert_eq!(post(&format!("/api/talk/{cid}/end"), serde_json::json!({})).await.unwrap().status(), reqwest::StatusCode::BAD_REQUEST);
         assert!(http.delete(format!("{base}/api/talk/{cid}")).send().await.unwrap().status().is_success());
 
         // Mixed practice makes the forms decision before serving early grammar follow-ups.

@@ -722,118 +722,6 @@ pub async fn undo_answer(State(st): State<Shared>, Json(req): Json<OverrideReq>)
     Ok(Json(json!({ "ok": true })))
 }
 
-// ---------- writing phrases ----------
-
-const PHRASE_SETS: [&str; 4] = [crate::forms::VOCAB_SET, "wendungen", "nomen-verb", "funktionsverben"];
-
-/// Filters out metalinguistic grammar-rule titles saved as custom cards (e.g. "trotz + Genitiv")
-/// so only real phrases/collocations appear as Schreiben Redemittel.
-fn is_grammar_rule_label(de: &str) -> bool {
-    let s = de.trim();
-    s.contains(" + ")
-        || s.contains(" → ")
-        || s.contains(": ")
-        || ["Akkusativ", "Dativ", "Genitiv", "Nominativ", "Konjunktiv", "Plusquamperfekt", "Passiv", "Nebensatz", "Präteritum", "Perfekt"]
-            .iter()
-            .any(|term| s.contains(term))
-}
-
-/// Selects writing phrase candidates: due/active custom phrases (capped at half the pool so started
-/// Wendungen aren't crowded out), then started phrases (due first), then random new.
-pub fn phrase_candidates(st: &Shared, db: &rusqlite::Connection, n: usize) -> anyhow::Result<Vec<(String, String)>> {
-    let personal = load_personal(db)?;
-    let cards = db::form_cards(db)?;
-    let mut custom: Vec<(i64, &Form)> = personal
-        .iter()
-        .filter(|f| !is_grammar_rule_label(&f.stichwort))
-        .map(|f| {
-            let key = cards.get(&f.id).and_then(|c| c.due).unwrap_or(i64::MAX);
-            (key, f)
-        })
-        .collect();
-    custom.sort_by_key(|(k, _)| *k);
-
-    let mut bank_phrases: Vec<(u8, i64, &Form)> = st
-        .forms
-        .all
-        .iter()
-        .filter(|f| PHRASE_SETS.contains(&f.set.as_str()))
-        .map(|f| {
-            let c = cards.get(&f.id);
-            let started = c.is_some_and(|c| c.state != fsrs::NEW);
-            let rank = if started { 0 } else { 1 };
-            let key = if rank == 1 { util::rand_below(1_000_000) as i64 } else { c.and_then(|c| c.due).unwrap_or(i64::MAX) };
-            (rank, key, f)
-        })
-        .collect();
-    bank_phrases.sort_by_key(|(r, k, _)| (*r, *k));
-
-    let custom_cap = (n / 2).max(1).min(custom.len());
-    let mut out: Vec<(String, String)> = custom
-        .iter()
-        .take(custom_cap)
-        .map(|(_, f)| (f.id.clone(), f.stichwort.clone()))
-        .collect();
-    for (_, _, f) in bank_phrases {
-        if out.len() >= n {
-            break;
-        }
-        out.push((f.id.clone(), f.stichwort.clone()));
-    }
-    for (_, f) in custom.into_iter().skip(custom_cap) {
-        if out.len() >= n {
-            break;
-        }
-        out.push((f.id.clone(), f.stichwort.clone()));
-    }
-    Ok(out)
-}
-
-/// Random sample of German idioms/collocations avoiding `avoid`.
-pub fn random_phrases(st: &Shared, db: &rusqlite::Connection, n: usize, avoid: &[String]) -> anyhow::Result<Vec<String>> {
-    let personal = load_personal(db)?;
-    let skip: Vec<String> = avoid.iter().map(|a| a.to_lowercase()).collect();
-    let mut list: Vec<(usize, String)> = st
-        .forms
-        .all
-        .iter()
-        .chain(personal.iter().filter(|f| !is_grammar_rule_label(&f.stichwort)))
-        .filter(|f| PHRASE_SETS.contains(&f.set.as_str()))
-        .filter(|f| {
-            let low = f.stichwort.to_lowercase();
-            !skip.iter().any(|s| s.contains(&low) || low.contains(s))
-        })
-        .map(|f| (util::rand_below(1_000_000), f.stichwort.clone()))
-        .collect();
-    list.sort_by_key(|(k, _)| *k);
-    Ok(list.into_iter().take(n).map(|(_, s)| s).collect())
-}
-
-/// Credits started phrases used correctly in writing as Good if due by tomorrow.
-pub fn credit_used(db: &rusqlite::Connection, ids: &[String], now: i64) -> anyhow::Result<usize> {
-    if ids.is_empty() {
-        return Ok(0);
-    }
-    let profile = db::get_settings(db)?.form_profile();
-    let cutoff = util::day_bounds(now).1 + 86_400;
-    db::with_tx(db, || {
-        let mut n = 0;
-        for id in ids {
-            let Some(card) = db::form_card(db, id)? else { continue };
-            if card.state == fsrs::NEW || card.due.is_some_and(|d| d >= cutoff) {
-                continue;
-            }
-            let mut next = fsrs::schedule(&card.memory(), 3, now, &profile);
-            next.due = db::balanced_due(db, "form_cards", &next, now, util::stable_hash(id, now))?;
-            db::save_form_review(db, id, &next, now, false)?;
-            db::log_review(db, "form", id, now, 3, None)?;
-            archive_if_known(db, id, &next, now)?;
-            n += 1;
-        }
-        Ok(n)
-    })
-}
-
 // ---------- custom cards ----------
 
 fn vocab_status(archived: bool, card: Option<&db::FormCard>, now: i64) -> String {
@@ -1190,7 +1078,7 @@ mod tests {
     }
 
     #[test]
-    fn vocab_lifecycle_status_and_phrases() {
+    fn vocab_lifecycle_and_status() {
         let now = 1_800_000_000;
         let (_, day_end) = util::day_bounds(now);
         assert_eq!(vocab_status(true, None, now), "sicher gelernt");
@@ -1220,9 +1108,5 @@ mod tests {
         assert!(id1_again == id1 && revived && !db::vocab_get(&conn, id1).unwrap().unwrap().archived);
         let (id2, _) = save_vocab(&conn, VocabReq { id: None, en: "in general".into(), de: "im Allgemeinen".into(), satz: "___ stimmt das.".into(), antworten: vec!["Im Allgemeinen".into()], hinweis: String::new() }, "").ok().unwrap();
         assert!(save_vocab(&conn, VocabReq { id: Some(id2), en: "in general".into(), de: "angewiesen sein".into(), satz: "___ stimmt das.".into(), antworten: vec!["Im Allgemeinen".into()], hinweis: String::new() }, "").is_err());
-
-        // Grammar-rule labels are filtered out of writing Redemittel.
-        assert!(is_grammar_rule_label("trotz + Genitiv") && is_grammar_rule_label("Vorfeld: Verb auf Pos 2") && is_grammar_rule_label("ich gehe → gehe ich"));
-        assert!(!is_grammar_rule_label("eine Rolle spielen") && !is_grammar_rule_label("auf etwas angewiesen sein"));
     }
 }

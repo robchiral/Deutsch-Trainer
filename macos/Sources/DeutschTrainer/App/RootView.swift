@@ -150,8 +150,6 @@ private struct RootContentView: View {
 
                     sidebarSection("Anwenden", compact: compact)
                     sidebarRow(.schreiben, compact: compact)
-                    sidebarRow(.gespraech, compact: compact)
-                    sidebarRow(.lesen, compact: compact)
                     sidebarRow(.translate, compact: compact)
 
                     sidebarSection("Nachschlagen", compact: compact)
@@ -211,18 +209,14 @@ private struct RootContentView: View {
             StartView()
         case .ueben(let filter, let ahead, let formSet):
             UebenView(filter: filter, ahead: ahead, formSet: formSet)
-        case .schreiben(let tab, let writingID, let sentenceID):
-            SchreibenView(initialTab: tab, writingID: writingID, sentenceID: sentenceID)
-        case .gespraech(let id):
-            GespraechView(conversationID: id)
-        case .lesen(let id):
-            LesenView(readingID: id)
+        case .schreiben(let id):
+            SchreibenView(conversationID: id)
         case .translate(let id):
             RueckuebersetzungView(passageID: id)
         case .lehrplan(let tab, let focusID):
             LehrplanView(tab: tab, focusItemID: focusID)
         case .wortschatz:
-            EigeneKartenView()
+            AusdrueckeView()
         case .fehler(let tab, let presetDays, let sessionCat, let extraRound, let stubbornID, let stubbornChain):
             FehlerView(tab: tab, presetDays: presetDays, sessionCategory: sessionCat, extraRound: extraRound, stubbornID: stubbornID, stubbornChain: stubbornChain)
         case .settings:

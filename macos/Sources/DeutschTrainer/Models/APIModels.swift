@@ -35,8 +35,6 @@ struct StatsResponse: Codable {
     var forms_progress: FormsProgress
     var error_practice_open: Int
     var stubborn_open: Int?
-    var open_passage: PassageSummary?
-    var daily: DailySentences?
     var today: TodayStats
     var bank: BankStats
     var structures: StructuresStats
@@ -100,15 +98,11 @@ struct ActivityDay: Codable, Identifiable {
     var translate: Int?
     var bank: Int?
     var form: Int?
-    var write: Int?
-    var sentence: Int?
     var talk: Int?
-    var read: Int?
     var correct: Int?
 
-    var writeTotal: Int { (write ?? 0) + (sentence ?? 0) + (read ?? 0) }
     var drillTotal: Int { (drill ?? 0) + (repair ?? 0) + (stubborn ?? 0) }
-    var total: Int { drillTotal + (bank ?? 0) + (translate ?? 0) + (form ?? 0) + writeTotal + (talk ?? 0) }
+    var total: Int { drillTotal + (bank ?? 0) + (translate ?? 0) + (form ?? 0) + (talk ?? 0) }
 }
 
 struct FormsProgress: Codable {
@@ -188,10 +182,9 @@ struct ComparisonItem: Codable, Identifiable {
 }
 
 struct GlossItem: Codable, Identifiable, Equatable {
-    var id: String { "\(de)|\(en)|\(stelle ?? "")" }
+    var id: String { "\(de)|\(en)" }
     var en: String
     var de: String
-    var stelle: String?
     var satz: String?
     var antworten: [String]?
     var note: String?
@@ -205,15 +198,6 @@ struct DrillFeedback: Codable {
     var corrected: String?
     var improvements: [ImprovementItem]?
     var comment: String?
-}
-
-struct WritingFeedback: Codable {
-    var corrected: String?
-    var errors: [ErrorItem]?
-    var improvements: [ImprovementItem]?
-    var comment: String?
-    var model: String?
-    var used: [String]?
 }
 
 struct BacktranslationFeedback: Codable {
@@ -346,7 +330,7 @@ struct DrillUndoResponse: Codable {
     var intervals: [String]
 }
 
-// MARK: - Forms & Custom Cards (Eigene Karten)
+// MARK: - Forms & Custom Cards (Ausdrücke)
 
 struct FormItem: Codable, Identifiable {
     var id: String
@@ -441,115 +425,7 @@ struct VocabSaveResponse: Codable {
     var card: VocabCard?
 }
 
-// MARK: - Writing (Texte & Sätze)
-
-struct WritingPhrase: Codable, Identifiable, Equatable {
-    var id: String
-    var de: String
-}
-
-struct WritingTaskResponse: Codable, Equatable {
-    var title: String
-    var task: String
-    var source: String?
-    var words: [Int]
-    var phrases: [WritingPhrase]?
-}
-
-struct WritingSummary: Codable, Identifiable {
-    var id: Int64
-    var created_at: Int64
-    var level: String
-    var title: String
-    var words: Int
-    var errors: Int
-}
-
-struct WritingListResponse: Codable {
-    var writings: [WritingSummary]
-}
-
-struct WritingDetailResponse: Codable {
-    var id: Int64
-    var created_at: Int64
-    var level: String
-    var title: String
-    var task: String
-    var source: String?
-    var text: String
-    var feedback: WritingFeedback
-    var words: Int
-    var cefr: String?
-    var attempt_id: Int64?
-}
-
-struct WritingSubmitResponse: Codable {
-    var id: Int64
-    var attempt_id: Int64
-    var feedback: WritingFeedback
-    var credited: Int?
-    var words: Int?
-}
-
-struct SentenceTaskSpec: Codable, Equatable {
-    var kind: String
-    var title: String?
-    var prompt: String?
-    var starter: String?
-    var source: String?
-    var chunks: [String]?
-    var sentences: [Int]?
-}
-
-struct SentenceTaskCreated: Codable, Equatable {
-    var id: Int64
-    var created_at: Int64?
-    var cefr: String
-    var task: SentenceTaskSpec
-}
-
-struct SentenceSummary: Codable, Identifiable {
-    var id: Int64
-    var created_at: Int64
-    var kind: String
-    var cefr: String
-    var title: String
-    var done: Bool
-    var words: Int
-    var errors: Int
-}
-
-struct SentenceListResponse: Codable {
-    var sentences: [SentenceSummary]
-}
-
-struct SentenceDetailResponse: Codable {
-    var id: Int64
-    var created_at: Int64
-    var cefr: String
-    var task: SentenceTaskSpec
-    var answer: String?
-    var words: Int
-    var feedback: WritingFeedback?
-    var attempt_id: Int64?
-}
-
-struct SentenceGradeResponse: Codable {
-    var id: Int64
-    var attempt_id: Int64
-    var feedback: WritingFeedback
-}
-
-// MARK: - Conversation (Gespräch)
-
-struct TalkCategory: Codable, Identifiable {
-    var id: String
-    var title: String
-}
-
-struct TalkScenariosResponse: Codable {
-    var categories: [TalkCategory]
-}
+// MARK: - Writing (Schreiben)
 
 struct TalkSummaryRow: Codable, Identifiable {
     var id: Int64
@@ -589,22 +465,19 @@ struct TalkSummary: Codable {
     var phrases: [GlossItem]?
 }
 
-struct TalkDetailResponse: Codable {
+struct TalkDetail: Codable {
     var id: Int64
     var title: String
     var context: String?
-    var cefr: String
+    var role: String?
     var messages: [TalkMessage]
     var summary: TalkSummary?
-    var created_at: Int64?
 }
 
-struct TalkStartResponse: Codable {
-    var id: Int64
-    var title: String
-    var context: String?
-    var cefr: String
-    var messages: [TalkMessage]
+/// The waiting question: `ready` (with `talk`), `preparing`, or `off` (no AI available).
+struct TalkQuestion: Codable {
+    var state: String
+    var talk: TalkDetail?
 }
 
 struct TalkSayResponse: Codable {
@@ -618,73 +491,13 @@ struct TalkRecheckResponse: Codable {
 
 struct TalkEndResponse: Codable {
     var summary: TalkSummary?
-    var deleted: Bool?
 }
 
-// MARK: - Reading (Lesen) & Articles
-
-struct ReadingSummary: Codable, Identifiable {
-    var id: Int64
-    var created_at: Int64
-    var title: String
-    var reacted: Bool
-}
-
-struct ReadingListResponse: Codable {
-    var readings: [ReadingSummary]
-}
-
-struct ArticleFeedItem: Codable, Identifiable {
-    var id: String { link }
-    var title: String
-    var link: String
-    var date: Int64?
-    var teaser: String?
-}
-
-struct ArticleSourceFeed: Codable, Identifiable {
-    var id: String
-    var name: String
-    var items: [ArticleFeedItem]
-}
-
-struct ArticlesResponse: Codable {
-    var sources: [ArticleSourceFeed]
-    var refreshing: Bool?
-}
+// MARK: - Back-Translation (Rückübersetzung)
 
 struct IDResponse: Codable {
     var id: Int64
 }
-
-struct ReadingPrep: Codable {
-    var drop_paragraphs: [Int]?
-    var glosses: [GlossItem]?
-    var reaction_prompt: String?
-    var reaction_phrases: [String]?
-}
-
-struct ReadingReaction: Codable {
-    var attempt_id: Int64
-    var answer: String
-    var feedback: WritingFeedback
-}
-
-struct ReadingDetailResponse: Codable {
-    var id: Int64
-    var title: String
-    var text: String
-    var paragraphs: [String]?
-    var created_at: Int64
-    var prep: ReadingPrep?
-    var reaction: ReadingReaction?
-}
-
-struct ReadingPrepareResponse: Codable {
-    var prep: ReadingPrep
-}
-
-// MARK: - Back-Translation (Rückübersetzung)
 
 /// Daily sentences: `ready`, `done`, `open`, and from `/api/daily` also `preparing` or `off` (no AI).
 struct DailySentences: Codable {
@@ -692,6 +505,8 @@ struct DailySentences: Codable {
     var id: Int64?
     var done: Int
     var total: Int
+    /// English of the next sentence.
+    var next: String?
 }
 
 struct PassageSummary: Codable, Identifiable {
@@ -969,21 +784,8 @@ struct AppSettings: Codable {
     var forms_every: Int
     var ai_in_practice: String
     var speech_rate: Double
-    var article_sources: [String]
     var backups_keep: Int
     var icloud_backup: Bool
-}
-
-struct ArticleSourceMeta: Codable, Identifiable {
-    var id: String
-    var name: String
-}
-
-struct UsageModelRow: Codable, Identifiable {
-    var id: String { model }
-    var model: String
-    var requests: Int
-    var tokens: Int
 }
 
 struct UsageBudgetRow: Codable, Identifiable {
@@ -995,7 +797,6 @@ struct UsageBudgetRow: Codable, Identifiable {
 }
 
 struct UsageReport: Codable {
-    var models: [UsageModelRow]
     var budgets: [UsageBudgetRow]
 }
 
@@ -1007,7 +808,6 @@ struct APIKeyStatus: Codable {
 struct SettingsResponse: Codable {
     var settings: AppSettings
     var levels: [String]
-    var article_sources: [ArticleSourceMeta]
     var usage: UsageReport
     var api_keys: [String: APIKeyStatus]
     var icloud_available: Bool
@@ -1027,7 +827,6 @@ struct SettingsPutRequest: Encodable {
     var forms_every: Int
     var ai_in_practice: String
     var speech_rate: Double
-    var article_sources: [String]
     var backups_keep: Int
     var icloud_backup: Bool
     var api_keys: [String: String]?

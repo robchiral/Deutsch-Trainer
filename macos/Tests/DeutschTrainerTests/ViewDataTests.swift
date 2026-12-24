@@ -2,44 +2,6 @@ import Foundation
 import Testing
 @testable import DeutschTrainer
 
-@Test func articleLinksUseVisibleTextAndOriginalGlossIndices() {
-    let prep = ReadingPrep(drop_paragraphs: [1], glosses: [
-        GlossItem(en: "", de: "Werbung"),
-        GlossItem(en: "", de: "lernen", stelle: "Deutsch lernen"),
-        GlossItem(en: "", de: "Deutsch"),
-        GlossItem(en: "", de: "Käse", stelle: "fehlt"),
-        GlossItem(en: "", de: "Haus")
-    ])
-    let reading = ReadingDetailResponse(
-        id: 1, title: "", text: "", paragraphs: ["📖 Hausaufgaben", "Werbung", "Deutsch lernen. Käse."],
-        created_at: 0, prep: prep
-    )
-    let article = ReadingArticle(reading)
-    let text = article.paragraphs.map(\.text).joined(separator: "\n") as NSString
-    #expect(text as String == "📖 Hausaufgaben\nDeutsch lernen. Käse.")
-    #expect(article.marks.map(\.index) == [1, 3])
-    #expect(article.marks.map { text.substring(with: $0.range) } == ["Deutsch lernen", "Käse"])
-}
-
-@Test func preparationUpdatesReadingTime() {
-    var reading = ReadingDetailResponse(
-        id: 2, title: "", text: "Hallo.\n\n" + String(repeating: "Wort ", count: 400), created_at: 0
-    )
-    #expect(ReadingArticle(reading).minutes == 2)
-    reading.prep = ReadingPrep(drop_paragraphs: [1])
-    #expect(ReadingArticle(reading).minutes == 1)
-}
-
-@Test func feedKeepsSourcesAndSortsByDate() {
-    let feed = ArticleFeed([
-        ArticleSourceFeed(id: "a", name: "A", items: [ArticleFeedItem(title: "", link: "x")]),
-        ArticleSourceFeed(id: "b", name: "B", items: [ArticleFeedItem(title: "", link: "x", date: 12)])
-    ])
-    #expect(feed.items.map(\.id) == ["b|x", "a|x"])
-    #expect(!ArticleFeed([]).hasSources)
-    #expect(ArticleFeed([ArticleSourceFeed(id: "a", name: "A", items: [])]).hasSources)
-}
-
 @Test func cardSearchKeepsArchiveStatusAndOrder() {
     let index = VocabIndex([
         VocabCard(id: 4, en: "", de: "Übung", satz: "", antworten: [], hinweis: ""),
@@ -56,7 +18,7 @@ import Testing
 
 @Test func historyPreservesDayOrderAndRanksCategories() {
     func entry(_ id: Int64, day: Int64, category: String) -> ErrorHistoryEntry {
-        ErrorHistoryEntry(kind: "error", source_id: id, attempt_kind: "write", created_at: day, day: day,
+        ErrorHistoryEntry(kind: "error", source_id: id, attempt_kind: "talk", created_at: day, day: day,
                           category: category, tag: "", tag_title: "", wrong: "", right: "", explanation: "", count: 1)
     }
     let entries = [
@@ -85,4 +47,31 @@ import Testing
     #expect(offsets == [0, 42])
     #expect(wrapped == CGSize(width: 155, height: 62))
     #expect(flow.layout([], width: 185) == .zero)
+}
+
+@Test func aiSettingsSurviveEditing() {
+    var ki = KIDraft()
+    ki.main = ModelSpec("chatgpt:gpt-6.1-terra#reasoning=medium")
+    ki.fallbacks = ["openai:gpt-6-luna#reasoning=low", "openrouter:baidu/ernie:free"]
+    ki.limits = ["openai": KIDraft.format(950_000), "groq": ""]
+    #expect(ki.models == ["chatgpt:gpt-6.1-terra#reasoning=medium", "openai:gpt-6-luna#reasoning=low", "openrouter:baidu/ernie:free"])
+    #expect(ki.budgets == ["openai": 950_000])
+
+    // Another plan model replaces the first one and keeps its effort.
+    ki.chooseMain("chatgpt:gpt-6.2-sol")
+    #expect(ki.models.first == "chatgpt:gpt-6.2-sol#reasoning=medium" && ki.fallbacks.count == 2)
+
+    // An API model in first place becomes a fallback instead of getting lost.
+    ki.main = ModelSpec("groq:qwen")
+    ki.chooseMain("chatgpt:gpt-6.2-sol")
+    #expect(ki.models.prefix(2) == ["chatgpt:gpt-6.2-sol", "groq:qwen"])
+
+    #expect(!ki.addFallback("gpt-6") && !ki.addFallback("openai:"))
+    #expect(ki.addFallback(" gemini:flash#reasoning=low ") && ki.fallbacks.last == "gemini:flash#reasoning=low")
+    let count = ki.fallbacks.count
+    #expect(ki.addFallback("gemini:flash") && ki.fallbacks.count == count)
+
+    ki.keyInputs["openai"] = " sk-1 "
+    ki.keysToClear = ["groq"]
+    #expect(ki.keyPatch == ["openai": "sk-1", "groq": ""])
 }

@@ -104,7 +104,6 @@ enum Theme {
 
     static let purple = hex(0x8A4FD6, dark: 0xA97AF0)
     static let pink = hex(0xD6457A, dark: 0xEC6C99)
-    static let teal = hex(0x1F9E8F, dark: 0x47C5B6)
 
     static let cardShadow = dynamic(light: (0.08, 0.08, 0.12, 0.06), dark: (0, 0, 0, 0))
     static let toastBg = hex(0x1D1D1F, dark: 0xECECEF)
@@ -1637,7 +1636,7 @@ struct CountsStrip: View {
         HStack(spacing: 14) {
             countItem("Neu", newLeft, Theme.accent)
             if flagged > 0 {
-                countItem("Eigene", flagged, Theme.warn)
+                countItem("Ausdrücke", flagged, Theme.warn)
             }
             countItem("Lernen", learning, Theme.bad)
             countItem("Wiederholen", reviews, Theme.ok)
@@ -2484,42 +2483,6 @@ struct ImprovementsSectionView: View {
                 }
             }
             .padding(.top, 6)
-        }
-    }
-}
-
-struct TextFeedbackView: View {
-    let answer: String
-    let feedback: WritingFeedback
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            CorrectionSectionView(
-                answer: answer,
-                corrected: feedback.corrected ?? answer,
-                errors: feedback.errors ?? []
-            )
-            ImprovementsSectionView(items: feedback.improvements ?? [], context: feedback.corrected ?? answer)
-            if let comment = feedback.comment, !comment.isEmpty {
-                Text(comment)
-                    .font(.system(size: 15))
-                    .foregroundStyle(Theme.text)
-                    .lineSpacing(3)
-                    .padding(.top, 4)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            if let model = feedback.model, !model.isEmpty {
-                Divider().overlay(Theme.border).padding(.vertical, 4)
-                SectionLabel("Musterfassung")
-                HStack(alignment: .top, spacing: 6) {
-                    Text(model)
-                        .font(.system(size: 16))
-                        .lineSpacing(3)
-                        .foregroundStyle(Theme.text)
-                        .textSelection(.enabled)
-                    SpeakButton(text: model)
-                }
-            }
         }
     }
 }

@@ -1,53 +1,31 @@
-//! Gespräch: role-play chat with an AI partner. Each learner message gets the partner's reply and a
-//! short correction in one AI call; errors are logged for review and stats without altering FSRS schedules.
-//! The end of a conversation gets a summary with things to work on and useful phrases.
+//! Schreiben: short written conversations. A question is always waiting (written ahead in the background), or the learner
+//! names their own topic. Each message gets the partner's reply and a correction in one AI call; errors are logged for
+//! review and stats without altering FSRS schedules. "Auswerten" closes a conversation with things to work on.
+
+use std::sync::atomic::{AtomicI64, Ordering};
 
 use axum::Json;
-use axum::extract::{Path, State};
-use rusqlite::{OptionalExtension, params};
+use axum::extract::{Path, Query, State};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::api::{ApiResult, bad_request, not_found};
 use crate::{Shared, ai, db, prompts, util};
 
-/// Conversation categories for the Gespräch generator: `(id, German label, prompt cue)`.
-pub const CATEGORIES: [(&str, &str, &str); 6] = [
-    ("alltag", "Alltag & Freizeit", "everyday life, friends, plans, hobbies, travel or personal recommendations (informal du)"),
-    ("arbeit", "Arbeit & Beruf", "workplace, colleagues, manager, projects, meetings, career or job interviews"),
-    ("diskussion", "Diskussion & Meinung", "a friendly debate on a current, societal, tech or work topic where the partner takes a clear stance and challenges the learner"),
-    ("service", "Service & Termine", "appointments, restaurants, shops, hotels, travel or customer service with a concrete request or minor problem (formal Sie)"),
-    ("wohnen", "Wohnen & Behörden", "landlord, neighbors, apartment search, repairs or everyday formalities/offices"),
-    ("frei", "Freies Gespräch", "a relaxed, open chat with a friend about the learner's day, plans or whatever comes to mind (informal du)"),
-];
+const LEVEL: &str = "B2";
 
-/// Legacy fixed scenarios, kept so older saved conversations continue to resolve cleanly.
-pub const SCENARIOS: [(&str, &str, &str, &str, &str); 12] = [
-    ("frei", "Freies Gespräch", "A relaxed chat between friends about the learner's day and life.", "a friendly German acquaintance",
-     "Hallo! Schön, dich zu sehen. Wie war dein Tag bisher?"),
-    ("kollegin", "Smalltalk in der Kaffeeküche", "Small talk with a colleague in the office kitchen.", "a colleague, Sabine",
-     "Ach, hallo! Na, auch eine Kaffeepause? Wie läuft's bei dir diese Woche?"),
-    ("arzt", "Arzttermin vereinbaren", "The learner calls a doctor's practice to make an appointment and describes symptoms.",
-     "the receptionist of a GP practice", "Praxis Dr. Weber, guten Tag. Was kann ich für Sie tun?"),
-    ("vermieter", "Reparatur beim Vermieter", "The learner calls the landlord because the heating has been broken for days.",
-     "the landlord, Herr Schulz", "Schulz, hallo? Worum geht's denn?"),
-    ("restaurant", "Beschwerde im Restaurant", "In a restaurant: the food is cold and the order was wrong; the learner complains politely.",
-     "a waiter", "So, hat's geschmeckt? Darf's noch etwas sein?"),
-    ("wohnung", "Wohnungsbesichtigung", "The learner is viewing a flat and asks questions to the current tenant.",
-     "the current tenant showing the flat", "Hallo, kommen Sie rein! Das ist also die Wohnung. Was möchten Sie zuerst sehen?"),
-    ("bewerbung", "Bewerbungsgespräch", "A job interview for a position that suits the learner.", "an interviewer from HR",
-     "Guten Tag, schön, dass Sie da sind. Erzählen Sie doch zuerst ein bisschen über sich."),
-    ("amt", "Auf dem Bürgeramt", "At the citizens' office: the learner wants to register a new address and has a question about documents.",
-     "a clerk at the Bürgeramt", "Guten Morgen. Ihre Wartenummer, bitte – und worum geht es?"),
-    ("wochenende", "Wochenende planen", "Two friends plan what to do together at the weekend and have different wishes.", "a friend, Jonas",
-     "Hey! Hast du am Wochenende schon was vor? Ich hätte Lust, mal wieder was zu unternehmen."),
-    ("rueckgabe", "Rückgabe im Geschäft", "The learner wants to return a jacket that has a defect, without the receipt.", "a shop assistant",
-     "Hallo, kann ich Ihnen helfen?"),
-    ("diskussion", "Diskussion: Homeoffice", "A friendly discussion: should working from home be a right? The partner holds the opposite view to the learner.",
-     "a friend who likes to debate", "Ich hab neulich gelesen, dass viele Firmen das Homeoffice wieder abschaffen. Wie siehst du das?"),
-    ("film", "Über einen Film sprechen", "Two friends talk about a film or series one of them saw recently.", "a friend who loves films",
-     "Sag mal, hast du in letzter Zeit was Gutes gesehen? Ich brauche dringend eine Empfehlung."),
-];
+// `conversations.scenario`: where a conversation comes from.
+const QUESTION: &str = "frage";
+const SKIPPED: &str = "uebersprungen";
+const OWN_TOPIC: &str = "eigene";
+
+/// Fewer unanswered questions than this and the next ones are written, so "Andere Frage" never waits.
+const MIN_WAITING: i64 = 2;
+const BATCH: usize = 3;
+const PREPARE: &str = "talk_questions";
+const RETRY_SECS: i64 = 10 * 60;
+static FAILED_AT: AtomicI64 = AtomicI64::new(0);
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -60,123 +38,156 @@ pub struct Message {
     pub feedback: Option<Value>,
 }
 
-fn scenario(id: &str) -> Option<(&'static str, &'static str, &'static str, &'static str, &'static str)> {
-    SCENARIOS.iter().copied().find(|s| s.0 == id)
+/// Topics of the latest conversations and questions, so new ones differ.
+fn recent_topics(conn: &Connection) -> anyhow::Result<Vec<String>> {
+    let mut stmt = conn.prepare(
+        "SELECT COALESCE(json_extract(setup, '$.title'), ''), COALESCE(json_extract(messages, '$[0].text'), '') FROM conversations ORDER BY id DESC LIMIT 20",
+    )?;
+    let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows.into_iter().map(|(title, opening)| format!("{title}: {}", opening.chars().take(140).collect::<String>())).collect())
 }
 
-fn category(id: &str) -> Option<(&'static str, &'static str, &'static str)> {
-    CATEGORIES.iter().copied().find(|c| c.0 == id)
+fn insert(conn: &Connection, source: &str, setup: &prompts::TalkSetup, now: i64) -> anyhow::Result<i64> {
+    let messages = [Message { role: "partner".into(), text: setup.opening.clone(), feedback: None }];
+    conn.execute(
+        "INSERT INTO conversations (created_at, scenario, cefr, messages, setup) VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![now, source, LEVEL, serde_json::to_string(&messages)?, serde_json::to_string(setup)?],
+    )?;
+    Ok(conn.last_insert_rowid())
 }
 
-/// Title, situation and partner role – from the stored setup (generated/custom) or legacy fixed list.
-fn setup_of(id: &str, setup: Option<prompts::TalkSetup>) -> Option<prompts::TalkSetup> {
-    setup.or_else(|| {
-        scenario(id).map(|s| prompts::TalkSetup {
-            title: s.1.into(),
-            context: String::new(),
-            scenario: s.2.into(),
-            role: s.3.into(),
-            opening: s.4.into(),
-        })
-    })
+/// Trims a generated setup; None if it cannot be answered (no opening or no question).
+fn tidy_setup(mut s: prompts::TalkSetup) -> Option<prompts::TalkSetup> {
+    for f in [&mut s.title, &mut s.context, &mut s.role, &mut s.opening] {
+        *f = f.trim().to_string();
+    }
+    s.scenario.clear();
+    if s.title.is_empty() {
+        s.title = "Unterhaltung".into();
+    }
+    s.opening.contains('?').then_some(s)
 }
 
-pub async fn scenarios() -> ApiResult {
-    Ok(Json(json!({
-        "categories": CATEGORIES.iter().map(|c| json!({ "id": c.0, "title": c.1 })).collect::<Vec<_>>(),
-    })))
+// ---------- the waiting question ----------
+
+const WAITING_SQL: &str = "scenario = 'frage' AND json_array_length(messages) = 1";
+
+/// Oldest unanswered question and how many are waiting.
+fn waiting(conn: &Connection) -> anyhow::Result<(Option<i64>, i64)> {
+    Ok(conn.query_row(&format!("SELECT MIN(id), COUNT(*) FROM conversations WHERE {WAITING_SQL}"), [], |r| Ok((r.get(0)?, r.get(1)?)))?)
+}
+
+/// Writes the next questions in the background if too few are waiting; true while they are being written.
+/// After a failure the next try waits a while, unless the learner asks for it (`retry`).
+pub fn maybe_prepare(st: &Shared, retry: bool) -> bool {
+    if st.is_inflight(PREPARE) {
+        return true;
+    }
+    let now = util::now();
+    let wanted = || -> anyhow::Result<bool> {
+        let db = st.db();
+        Ok(waiting(&db)?.1 < MIN_WAITING
+            && (retry || now - FAILED_AT.load(Ordering::Relaxed) >= RETRY_SECS)
+            && ai::background_ready(&db, &st.llm, &db::get_settings(&db)?, now)?)
+    };
+    if !wanted().unwrap_or(false) {
+        return false;
+    }
+    let Ok(guard) = st.try_inflight(PREPARE) else { return true };
+    let st = st.clone();
+    tokio::spawn(async move {
+        let _guard = guard;
+        if let Err(e) = write_questions(&st).await {
+            FAILED_AT.store(util::now(), Ordering::Relaxed);
+            eprintln!("Fragen für Schreiben: {e:#}");
+        }
+    });
+    true
+}
+
+async fn write_questions(st: &Shared) -> anyhow::Result<()> {
+    let avoid = recent_topics(&st.db())?;
+    let mut themes: Vec<&str> = Vec::new();
+    while themes.len() < BATCH {
+        let t = util::pick(&prompts::TOPICS);
+        if !themes.contains(&t) {
+            themes.push(t);
+        }
+    }
+    let (system, user) = prompts::talk_questions(BATCH, &themes, LEVEL, &avoid);
+    let out: prompts::TalkQuestions = ai::ask_background(st, &system, &user, 0.9).await?;
+    let setups: Vec<prompts::TalkSetup> = out.questions.into_iter().filter_map(tidy_setup).take(BATCH).collect();
+    anyhow::ensure!(!setups.is_empty(), "keine brauchbare Frage");
+    let db = st.db();
+    db::with_tx(&db, || setups.iter().try_for_each(|s| insert(&db, QUESTION, s, util::now()).map(|_| ())))
 }
 
 #[derive(Deserialize)]
-pub struct StartReq {
+pub struct QuestionQuery {
     #[serde(default)]
-    category: String,
-    #[serde(default)]
-    topic: String,
-    #[serde(default = "default_cefr")]
-    cefr: String,
+    retry: bool,
 }
 
-fn default_cefr() -> String {
-    "B2".into()
+pub async fn question(State(st): State<Shared>, Query(q): Query<QuestionQuery>) -> ApiResult {
+    waiting_question(&st, q.retry)
 }
 
-fn recent_titles(conn: &rusqlite::Connection) -> Vec<String> {
-    let Ok(mut stmt) = conn.prepare("SELECT scenario, json_extract(setup, '$.title') FROM conversations ORDER BY id DESC LIMIT 10") else {
-        return Vec::new();
+/// The question waiting to be answered: `ready` (with the conversation), `preparing` or `off` (no AI available).
+fn waiting_question(st: &Shared, retry: bool) -> ApiResult {
+    let preparing = maybe_prepare(st, retry);
+    let db = st.db();
+    let talk = match waiting(&db)?.0 {
+        Some(id) => Some(detail(&db, id)?),
+        None => None,
     };
-    stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?)))
-        .ok()
-        .map(|rows| {
-            rows.filter_map(|r| r.ok())
-                .filter_map(|(sc, title)| title.or_else(|| scenario(&sc).map(|s| s.1.to_string())))
-                .collect()
-        })
-        .unwrap_or_default()
+    let state = if talk.is_some() { "ready" } else if preparing { "preparing" } else { "off" };
+    Ok(Json(json!({ "state": state, "talk": talk })))
 }
 
+/// "Andere Frage": the skipped one is kept for a while so it does not come back.
+pub async fn skip(State(st): State<Shared>, Path(id): Path<i64>) -> ApiResult {
+    st.db().execute(&format!("UPDATE conversations SET scenario = '{SKIPPED}' WHERE id = ?1 AND {WAITING_SQL}"), [id])?;
+    waiting_question(&st, false)
+}
+
+// ---------- conversations ----------
+
+#[derive(Deserialize)]
+pub struct StartReq {
+    topic: String,
+}
+
+/// Starts a conversation about the learner's own topic or situation.
 pub async fn start(State(st): State<Shared>, Json(req): Json<StartReq>) -> ApiResult {
     let topic = req.topic.trim();
-    let cat = req.category.trim();
-    let (id, setup, stored) = if cat == "frei" && topic.is_empty() {
-        let s = setup_of("frei", None).unwrap();
-        ("frei".to_string(), s, None)
-    } else {
-        let picked = if !cat.is_empty() {
-            category(cat)
-        } else if topic.is_empty() {
-            // Random: pick one of the five situational categories (excluding free chat).
-            Some(util::pick(&CATEGORIES[..5]))
-        } else {
-            None
-        };
-        let cat_desc = picked.map_or("", |c| c.2);
-        let avoid = recent_titles(&st.db());
-        let (system, user) = prompts::talk_open(cat_desc, topic, &req.cefr, &avoid);
-        let mut s: prompts::TalkSetup = ai::ask_fast(&st, &system, &user, 0.8).await?;
-        if s.opening.trim().is_empty() {
-            return Err(bad_request("Die KI hat keine Eröffnung geliefert – bitte nochmal versuchen"));
-        }
-        if s.title.trim().is_empty() {
-            s.title = picked.map_or("Gespräch", |c| c.1).into();
-        }
-        let stored = serde_json::to_string(&s)?;
-        let id = picked.map_or("eigene", |c| c.0).to_string();
-        (id, s, Some(stored))
-    };
-    let messages = vec![Message { role: "partner".into(), text: setup.opening.clone(), feedback: None }];
+    if topic.is_empty() {
+        return Err(bad_request("Bitte ein Thema angeben"));
+    }
+    let avoid = recent_topics(&st.db())?;
+    let (system, user) = prompts::talk_open(topic, LEVEL, &avoid[..avoid.len().min(5)]);
+    let setup: prompts::TalkSetup = ai::ask_fast(&st, &system, &user, 0.8).await?;
+    let setup = tidy_setup(setup).ok_or_else(|| bad_request("Die KI hat keine Frage geliefert – bitte nochmal versuchen"))?;
     let db = st.db();
-    db.execute(
-        "INSERT INTO conversations (created_at, scenario, cefr, messages, setup) VALUES (?1, ?2, ?3, ?4, ?5)",
-        params![util::now(), id, req.cefr, serde_json::to_string(&messages)?, stored],
-    )?;
-    Ok(Json(json!({
-        "id": db.last_insert_rowid(),
-        "title": setup.title,
-        "context": setup.context,
-        "cefr": req.cefr,
-        "messages": messages,
-    })))
+    let id = insert(&db, OWN_TOPIC, &setup, util::now())?;
+    Ok(Json(detail(&db, id)?))
 }
 
 struct Conversation {
-    scenario: String,
-    setup: Option<prompts::TalkSetup>,
+    setup: prompts::TalkSetup,
     cefr: String,
     messages: Vec<Message>,
     summary: Option<Value>,
     created_at: i64,
 }
 
-fn load(db: &rusqlite::Connection, id: i64) -> anyhow::Result<Option<Conversation>> {
+fn load(db: &Connection, id: i64) -> anyhow::Result<Option<Conversation>> {
     Ok(db
-        .query_row("SELECT scenario, cefr, messages, summary, created_at, setup FROM conversations WHERE id = ?1", [id], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get::<_, String>(2)?, r.get::<_, Option<String>>(3)?, r.get(4)?, r.get::<_, Option<String>>(5)?))
+        .query_row("SELECT setup, cefr, messages, summary, created_at FROM conversations WHERE id = ?1", [id], |r| {
+            Ok((r.get::<_, Option<String>>(0)?, r.get(1)?, r.get::<_, String>(2)?, r.get::<_, Option<String>>(3)?, r.get(4)?))
         })
         .optional()?
-        .map(|(scenario, cefr, m, sum, created_at, setup)| Conversation {
-            scenario,
-            setup: setup.and_then(|x| serde_json::from_str(&x).ok()),
+        .map(|(setup, cefr, m, sum, created_at)| Conversation {
+            setup: setup.and_then(|x| serde_json::from_str(&x).ok()).unwrap_or_default(),
             cefr,
             messages: serde_json::from_str(&m).unwrap_or_default(),
             summary: sum.and_then(|x| serde_json::from_str(&x).ok()),
@@ -184,8 +195,15 @@ fn load(db: &rusqlite::Connection, id: i64) -> anyhow::Result<Option<Conversatio
         }))
 }
 
+fn detail(db: &Connection, id: i64) -> Result<Value, crate::api::ApiError> {
+    let mut c = load(db, id)?.ok_or_else(|| not_found("Unterhaltung"))?;
+    link_attempts(db, id, &mut c.messages)?;
+    Ok(json!({ "id": id, "title": c.setup.title, "context": c.setup.context, "role": c.setup.role, "messages": c.messages,
+        "summary": c.summary, "created_at": c.created_at }))
+}
+
 /// Backfills missing `attempt_id`s on older saved messages in chronological order.
-fn link_attempts(db: &rusqlite::Connection, id: i64, messages: &mut [Message]) -> anyhow::Result<()> {
+fn link_attempts(db: &Connection, id: i64, messages: &mut [Message]) -> anyhow::Result<()> {
     let missing = |m: &Message| m.feedback.as_ref().is_some_and(|f| f.get("attempt_id").is_none());
     if !messages.iter().any(missing) {
         return Ok(());
@@ -215,15 +233,14 @@ fn clean_better(better: &str, corrected: &str, original: &str) -> String {
 pub async fn recheck(st: &Shared, attempt: &db::Attempt) -> ApiResult {
     let (scene, role, cefr, recent_text) = {
         let db = st.db();
-        let Conversation { scenario: sc, setup, cefr, mut messages, .. } = load(&db, attempt.ref_id)?.ok_or_else(|| not_found("Gespräch"))?;
+        let Conversation { setup, cefr, mut messages, .. } = load(&db, attempt.ref_id)?.ok_or_else(|| not_found("Unterhaltung"))?;
         link_attempts(&db, attempt.ref_id, &mut messages)?;
         let idx = messages
             .iter()
             .position(|m| m.feedback.as_ref().and_then(|f| f.get("attempt_id")).and_then(Value::as_i64) == Some(attempt.id))
             .ok_or_else(|| not_found("Nachricht"))?;
-        let s = setup_of(&sc, setup).ok_or_else(|| bad_request("Unbekanntes Szenario"))?;
         let recent = &messages[idx.saturating_sub(12)..idx];
-        (s.scene().to_string(), s.role, cefr, transcript(recent))
+        (setup.scene().to_string(), setup.role, cefr, transcript(recent))
     };
     let prompt = prompts::talk_check(&scene, &role, &cefr, &recent_text, &attempt.answer, st.cur.tag_list());
     let mut check: prompts::TalkCheck = ai::grade_timeout(st, prompt, &attempt.answer, 0.1, std::time::Duration::from_secs(75)).await?;
@@ -275,14 +292,13 @@ pub async fn say(State(st): State<Shared>, Path(id): Path<i64>, Json(req): Json<
         return Err(bad_request("Die vorige Nachricht wird noch beantwortet"));
     };
     let (scene, role, cefr, recent_text) = {
-        let Conversation { scenario: sc, setup, cefr, messages, summary, .. } = load(&st.db(), id)?.ok_or_else(|| not_found("Gespräch"))?;
+        let Conversation { setup, cefr, messages, summary, .. } = load(&st.db(), id)?.ok_or_else(|| not_found("Unterhaltung"))?;
         if summary.is_some() {
-            return Err(bad_request("Das Gespräch ist schon beendet"));
+            return Err(bad_request("Diese Unterhaltung ist schon ausgewertet"));
         }
-        let s = setup_of(&sc, setup).ok_or_else(|| bad_request("Unbekanntes Szenario"))?;
         // Send only the last 12 messages as context.
         let recent = &messages[messages.len().saturating_sub(12)..];
-        (s.scene().to_string(), s.role, cefr, transcript(recent))
+        (setup.scene().to_string(), setup.role, cefr, transcript(recent))
     };
     let prompt = prompts::talk_turn(&scene, &role, &cefr, &recent_text, &text, st.cur.tag_list());
     let mut turn: prompts::TalkTurn = ai::grade_timeout(&st, prompt, &text, 0.3, std::time::Duration::from_secs(75)).await?;
@@ -292,15 +308,23 @@ pub async fn say(State(st): State<Shared>, Path(id): Path<i64>, Json(req): Json<
     let db = st.db();
     db::with_tx(&db, || {
         let Some(mut conv) = load(&db, id)? else {
-            anyhow::bail!("Gespräch wurde gelöscht");
+            anyhow::bail!("Die Unterhaltung wurde gelöscht");
         };
         let attempt_id = ai::record_feedback(&db, "talk", id, None, &text, &feedback, &turn.errors, now)?;
         feedback["attempt_id"] = json!(attempt_id);
         conv.messages.push(Message { role: "learner".into(), text: text.clone(), feedback: Some(feedback.clone()) });
         conv.messages.push(Message { role: "partner".into(), text: turn.reply.clone(), feedback: None });
-        db.execute("UPDATE conversations SET messages = ?2 WHERE id = ?1", params![id, serde_json::to_string(&conv.messages)?])?;
+        // The history shows when it was answered, not when the question was written.
+        let at = if conv.messages.len() == 3 { now } else { conv.created_at };
+        db.execute(
+            "UPDATE conversations SET messages = ?2, created_at = ?3 WHERE id = ?1",
+            params![id, serde_json::to_string(&conv.messages)?, at],
+        )?;
         Ok(())
     })?;
+    drop(db);
+    maybe_prepare(&st, false);
+    crate::error_practice::maybe_spawn_curate(st.clone());
     Ok(Json(json!({ "reply": turn.reply, "feedback": feedback })))
 }
 
@@ -321,16 +345,14 @@ pub async fn end(State(st): State<Shared>, Path(id): Path<i64>) -> ApiResult {
             }
         }
     };
-    let Conversation { scenario: sc, setup, cefr, messages, summary, .. } = load(&st.db(), id)?.ok_or_else(|| not_found("Gespräch"))?;
+    let Conversation { setup, cefr, messages, summary, .. } = load(&st.db(), id)?.ok_or_else(|| not_found("Unterhaltung"))?;
     if let Some(summary) = summary {
         return Ok(Json(json!({ "summary": summary })));
     }
     if !messages.iter().any(|m| m.role == "learner") {
-        st.db().execute("DELETE FROM conversations WHERE id = ?1", [id])?;
-        return Ok(Json(json!({ "deleted": true })));
+        return Err(bad_request("Noch keine Antwort zum Auswerten"));
     }
-    let s = setup_of(&sc, setup).ok_or_else(|| bad_request("Unbekanntes Szenario"))?;
-    let (system, user) = prompts::talk_summary(s.scene(), &cefr, &transcript(&messages), &corrections(&messages));
+    let (system, user) = prompts::talk_summary(setup.scene(), &cefr, &transcript(&messages), &corrections(&messages));
     let mut summary: prompts::TalkSummary = ai::ask_fast_timeout(&st, &system, &user, 0.3, std::time::Duration::from_secs(90)).await?;
     summary.phrases = std::mem::take(&mut summary.phrases).into_iter().filter(|g| !g.de.trim().is_empty()).map(prompts::tidy_gloss).collect();
     let summary = serde_json::to_value(&summary)?;
@@ -339,33 +361,24 @@ pub async fn end(State(st): State<Shared>, Path(id): Path<i64>) -> ApiResult {
     Ok(Json(json!({ "summary": summary })))
 }
 
+/// Earlier conversations, newest first; unanswered prepared questions are not part of the history.
 pub async fn list(State(st): State<Shared>) -> ApiResult {
     let db = st.db();
-    let mut stmt = db.prepare(
-        "SELECT id, created_at, scenario, (SELECT COUNT(*) FROM json_each(messages) WHERE json_extract(value, '$.role') = 'learner'),
-                json_extract(setup, '$.title'), summary IS NOT NULL
-         FROM conversations ORDER BY id DESC LIMIT 50",
-    )?;
+    let mut stmt = db.prepare(&format!(
+        "SELECT id, created_at, COALESCE(json_extract(setup, '$.title'), 'Unterhaltung'), json_array_length(messages) / 2, summary IS NOT NULL
+         FROM conversations WHERE scenario <> '{SKIPPED}' AND NOT ({WAITING_SQL}) ORDER BY created_at DESC, id DESC LIMIT 100"
+    ))?;
     let rows: Vec<Value> = stmt
         .query_map([], |r| {
-            let sc: String = r.get(2)?;
-            let title = r.get::<_, Option<String>>(4)?.or_else(|| scenario(&sc).map(|s| s.1.to_string())).unwrap_or(sc);
-            Ok(json!({ "id": r.get::<_, i64>(0)?, "created_at": r.get::<_, i64>(1)?, "title": title,
-                "turns": r.get::<_, i64>(3)?, "done": r.get::<_, bool>(5)? }))
+            Ok(json!({ "id": r.get::<_, i64>(0)?, "created_at": r.get::<_, i64>(1)?, "title": r.get::<_, String>(2)?,
+                "turns": r.get::<_, i64>(3)?, "done": r.get::<_, bool>(4)? }))
         })?
         .collect::<rusqlite::Result<_>>()?;
     Ok(Json(json!({ "conversations": rows })))
 }
 
 pub async fn get(State(st): State<Shared>, Path(id): Path<i64>) -> ApiResult {
-    let Conversation { scenario: sc, setup, cefr, messages, summary, created_at } = {
-        let db = st.db();
-        let mut conv = load(&db, id)?.ok_or_else(|| not_found("Gespräch"))?;
-        link_attempts(&db, id, &mut conv.messages)?;
-        conv
-    };
-    let (title, context) = setup_of(&sc, setup).map_or((sc, String::new()), |s| (s.title, s.context));
-    Ok(Json(json!({ "id": id, "title": title, "context": context, "cefr": cefr, "messages": messages, "summary": summary, "created_at": created_at })))
+    Ok(Json(detail(&st.db(), id)?))
 }
 
 pub async fn delete(State(st): State<Shared>, Path(id): Path<i64>) -> ApiResult {
@@ -376,6 +389,22 @@ pub async fn delete(State(st): State<Shared>, Path(id): Path<i64>) -> ApiResult 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn questions_wait_until_answered_or_skipped() {
+        let conn = db::open(":memory:").unwrap();
+        let setup = |title: &str, opening: &str| prompts::TalkSetup { title: title.into(), opening: opening.into(), ..Default::default() };
+        assert!(tidy_setup(setup("Ohne Frage", "Schönes Wetter heute.")).is_none());
+        assert_eq!(tidy_setup(setup(" ", " Was kochst du? ")).map(|s| (s.title, s.opening)), Some(("Unterhaltung".into(), "Was kochst du?".into())));
+
+        let ids: Vec<i64> = (0..3).map(|i| insert(&conn, QUESTION, &setup(&format!("T{i}"), "Und du?"), 10 + i).unwrap()).collect();
+        insert(&conn, OWN_TOPIC, &setup("Eigenes", "Worum geht es?"), 20).unwrap();
+        assert_eq!(waiting(&conn).unwrap(), (Some(ids[0]), 3), "own topics are no waiting questions");
+        conn.execute(&format!("UPDATE conversations SET scenario = '{SKIPPED}' WHERE id = ?1 AND {WAITING_SQL}"), [ids[0]]).unwrap();
+        conn.execute("UPDATE conversations SET messages = json_insert(messages, '$[#]', json('{\"role\":\"learner\",\"text\":\"Ja.\"}')) WHERE id = ?1", [ids[1]]).unwrap();
+        assert_eq!(waiting(&conn).unwrap(), (Some(ids[2]), 1));
+        assert!(recent_topics(&conn).unwrap().iter().any(|t| t.starts_with("T0: Und du?")), "a skipped question is not written again");
+    }
 
     #[test]
     fn conversation_links_and_summary() {

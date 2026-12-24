@@ -69,25 +69,12 @@ pub fn router(state: Shared) -> Router {
         .route("/api/forms/rate", post(forms_api::rerate))
         .route("/api/forms/undo", post(forms_api::undo_answer))
         .route("/api/level", get(crate::level::get).post(crate::level::create))
-        .route("/api/read", get(crate::reading::list).post(crate::reading::create))
-        .route("/api/articles", get(crate::articles::list))
-        .route("/api/articles/import", post(crate::articles::import))
-        .route("/api/read/explain", post(crate::reading::explain))
-        .route("/api/read/{id}/prepare", post(crate::reading::prepare))
-        .route("/api/read/{id}/react", post(crate::reading::react))
-        .route("/api/read/{id}", get(crate::reading::get).delete(crate::reading::delete))
         .route("/api/talk", get(crate::conversation::list).post(crate::conversation::start))
-        .route("/api/talk/scenarios", get(crate::conversation::scenarios))
+        .route("/api/talk/question", get(crate::conversation::question))
         .route("/api/talk/{id}", get(crate::conversation::get).delete(crate::conversation::delete))
         .route("/api/talk/{id}/say", post(crate::conversation::say))
+        .route("/api/talk/{id}/skip", post(crate::conversation::skip))
         .route("/api/talk/{id}/end", post(crate::conversation::end))
-        .route("/api/write", get(crate::writing::list).post(crate::writing::submit))
-        .route("/api/write/task", post(crate::writing::task))
-        .route("/api/write/sentences", get(crate::writing::sentence_list))
-        .route("/api/write/sentences/{id}", get(crate::writing::sentence_get).delete(crate::writing::sentence_delete))
-        .route("/api/write/sentence/task", post(crate::writing::sentence_task))
-        .route("/api/write/sentence/grade", post(crate::writing::sentence_grade))
-        .route("/api/write/{id}", get(crate::writing::get).delete(crate::writing::delete))
         .route("/api/vocab", get(forms_api::vocab_list).post(forms_api::vocab_save))
         .route("/api/vocab/card", post(forms_api::vocab_card))
         .route("/api/vocab/{id}", axum::routing::delete(forms_api::vocab_delete))
@@ -182,7 +169,7 @@ async fn stats(State(st): State<Shared>) -> ApiResult {
     let forecast_start = forecast_days[0];
     let forecast_end = forecast_days[14];
 
-    let (settings, cards, personal_ids, form_cards, streak_dates, attempts_14d, ms_today, bank_rows, error_practice_open, stubborn_open, open_passage, daily) = {
+    let (settings, cards, personal_ids, form_cards, streak_dates, attempts_14d, ms_today, bank_rows, error_practice_open, stubborn_open) = {
         let db = st.db();
         crate::phrases::release_due(&db, now)?;
         let settings = db::get_settings(&db)?;
@@ -204,9 +191,7 @@ async fn stats(State(st): State<Shared>) -> ApiResult {
         let bank_rows = db::bank_progress(&db)?;
         let error_practice_open = crate::error_practice::count_open_all(&db, now)?;
         let stubborn_open = crate::stubborn::count_open(&st, &db, now)?;
-        let open_passage = db::open_passage(&db)?;
-        let daily = passages::daily_state(&db, now)?;
-        (settings, cards, personal_ids, form_cards, streak_dates, attempts_14d, ms_today, bank_rows, error_practice_open, stubborn_open, open_passage, daily)
+        (settings, cards, personal_ids, form_cards, streak_dates, attempts_14d, ms_today, bank_rows, error_practice_open, stubborn_open)
     };
 
     let queue = drill::build_queue(&cards, &st.cur, &settings, now, &|id| st.bank.count(id) > 0);
@@ -236,7 +221,7 @@ async fn stats(State(st): State<Shared>) -> ApiResult {
     let activity_days: Vec<i64> = (-13..=0).map(|d| util::day_offset(now, d)).collect();
     let mut activity: Vec<Value> = activity_days
         .iter()
-        .map(|&d| json!({ "day": d, "drill": 0, "repair": 0, "stubborn": 0, "translate": 0, "bank": 0, "form": 0, "write": 0, "sentence": 0, "talk": 0, "read": 0 }))
+        .map(|&d| json!({ "day": d, "drill": 0, "repair": 0, "stubborn": 0, "translate": 0, "bank": 0, "form": 0, "talk": 0 }))
         .collect();
     let mut today_total = 0usize;
     let mut today_correct = 0usize;
@@ -339,8 +324,6 @@ async fn stats(State(st): State<Shared>) -> ApiResult {
         "forms_progress": forms_progress,
         "error_practice_open": error_practice_open,
         "stubborn_open": stubborn_open,
-        "open_passage": open_passage,
-        "daily": daily,
         "today": { "total": today_total, "correct": today_correct, "streak": streak, "minutes": minutes_today },
         "bank": { "exercises": st.bank.exercises.len(), "seen": seen.len(), "solved": seen.iter().filter(|(_, ok, _)| *ok).count(),
                   "last_right": last_right, "last_wrong": seen.len() - last_right },
@@ -633,9 +616,6 @@ async fn recheck(State(st): State<Shared>, Json(req): Json<RecheckReq>) -> ApiRe
     match attempt.kind.as_str() {
         "drill" => drill::recheck(&st, &attempt).await,
         "translate" => passages::recheck(&st, &attempt).await,
-        "write" => crate::writing::recheck(&st, &attempt).await,
-        "sentence" => crate::writing::recheck_sentence(&st, &attempt).await,
-        "read" => crate::reading::recheck(&st, &attempt).await,
         "talk" => crate::conversation::recheck(&st, &attempt).await,
         "repair" => crate::error_practice::recheck(&st, &attempt).await,
         "stubborn" => crate::stubborn::recheck(&st, &attempt).await,
@@ -767,11 +747,9 @@ async fn suspend(State(st): State<Shared>, Path(id): Path<String>, Json(req): Js
 }
 
 fn settings_json(conn: &rusqlite::Connection, llm: &crate::llm::Llm, s: &Settings) -> anyhow::Result<Value> {
-    let article_sources: Vec<Value> = crate::articles::source_list().into_iter().map(|(id, name)| json!({ "id": id, "name": name })).collect();
     Ok(json!({
         "settings": s,
         "levels": LEVELS,
-        "article_sources": article_sources,
         "usage": ai::usage_report(conn, s)?,
         "api_keys": llm.keys_status(),
         "icloud_available": db::icloud_available(),

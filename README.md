@@ -23,14 +23,13 @@ repetition with practice using German in context.
 - **Grammar and word forms.** Work through built-in B1 to C2 grammar
   exercises and review verb forms, gender, plurals, and fixed expressions
   with FSRS spaced repetition.
-- **Writing and conversation.** Write short responses or longer texts and
-  role-play everyday situations with AI feedback. Type or dictate answers
-  using macOS speech recognition.
-- **Reading and back-translation.** Read German articles or paste your own
-  text. Look up phrases in context or translate passages back into German and
-  compare your wording with the original.
-- **Errors and personal cards.** Revisit mistakes in targeted exercises and
-  save phrases from feedback or reading as fill-in-the-blank cards.
+- **Writing.** Answer a question that is already waiting, or start with your own
+  topic, and keep the conversation going with AI feedback on every answer. Type
+  or dictate using macOS speech recognition.
+- **Back-translation.** Translate passages or three short daily sentences back
+  into German and compare your wording with the original.
+- **Phrases and errors.** Phrases you get wrong become fill-in-the-blank cards,
+  and other mistakes return in targeted exercises.
 
 ## Building from source
 

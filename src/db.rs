@@ -9,9 +9,9 @@ use crate::fsrs;
 use crate::prompts::ErrorItem;
 
 /// Free-production attempt kinds (shared by targeted error practice and level estimation).
-pub const FREE_KINDS_SQL: &str = "('write', 'sentence', 'talk', 'read', 'translate', 'drill')";
+pub const FREE_KINDS_SQL: &str = "('talk', 'translate', 'drill')";
 
-const SCHEMA_VERSION: i64 = 6;
+const SCHEMA_VERSION: i64 = 7;
 
 const TABLES_SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -115,29 +115,6 @@ CREATE TABLE IF NOT EXISTS llm_calls (
     requests INTEGER NOT NULL DEFAULT 1,
     tokens INTEGER NOT NULL DEFAULT 0
 );
-CREATE TABLE IF NOT EXISTS writings (
-    id INTEGER PRIMARY KEY,
-    created_at INTEGER NOT NULL,
-    level TEXT NOT NULL,
-    title TEXT NOT NULL,
-    task TEXT NOT NULL,
-    source TEXT NOT NULL DEFAULT '',
-    text TEXT NOT NULL,
-    feedback TEXT NOT NULL,
-    words INTEGER NOT NULL,
-    cefr TEXT NOT NULL DEFAULT ''
-);
-CREATE TABLE IF NOT EXISTS sentence_tasks (
-    id INTEGER PRIMARY KEY,
-    created_at INTEGER NOT NULL,
-    kind TEXT NOT NULL,
-    cefr TEXT NOT NULL DEFAULT 'B2',
-    title TEXT NOT NULL DEFAULT '',
-    task TEXT NOT NULL,
-    answer TEXT,
-    feedback TEXT,
-    attempt_id INTEGER
-);
 CREATE TABLE IF NOT EXISTS conversations (
     id INTEGER PRIMARY KEY,
     created_at INTEGER NOT NULL,
@@ -151,19 +128,6 @@ CREATE TABLE IF NOT EXISTS level_estimates (
     id INTEGER PRIMARY KEY,
     created_at INTEGER NOT NULL,
     result TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS ai_cache (
-    key TEXT PRIMARY KEY,
-    value TEXT NOT NULL,
-    created_at INTEGER NOT NULL
-);
-CREATE TABLE IF NOT EXISTS readings (
-    id INTEGER PRIMARY KEY,
-    created_at INTEGER NOT NULL,
-    title TEXT NOT NULL,
-    text TEXT NOT NULL,
-    prep TEXT,
-    reaction TEXT
 );
 CREATE TABLE IF NOT EXISTS vocab (
     id INTEGER PRIMARY KEY,
@@ -258,7 +222,6 @@ CREATE INDEX IF NOT EXISTS error_targets_source ON error_targets(source_kind, so
 CREATE INDEX IF NOT EXISTS error_curation_log_at ON error_curation_log(curated_at);
 CREATE INDEX IF NOT EXISTS chunks_passage ON chunks(passage_id, idx);
 CREATE INDEX IF NOT EXISTS llm_calls_ts ON llm_calls(ts, model, requests, tokens);
-CREATE INDEX IF NOT EXISTS readings_title ON readings(title);
 CREATE INDEX IF NOT EXISTS vocab_quelle ON vocab(quelle COLLATE NOCASE);
 CREATE INDEX IF NOT EXISTS review_log_target ON review_log(kind, target, ts, rating);
 CREATE INDEX IF NOT EXISTS review_log_attempt ON review_log(attempt_id) WHERE attempt_id IS NOT NULL;
@@ -302,12 +265,8 @@ pub fn open(path: &str) -> Result<Connection> {
         add_column(&conn, "chunks", "glosses", "TEXT")?;
         add_column(&conn, "conversations", "setup", "TEXT")?;
         add_column(&conn, "vocab", "archived_at", "INTEGER")?;
-        add_column(&conn, "writings", "cefr", "TEXT NOT NULL DEFAULT ''")?;
-        add_column(&conn, "writings", "source", "TEXT NOT NULL DEFAULT ''")?;
         add_column(&conn, "vocab", "quelle", "TEXT NOT NULL DEFAULT ''")?;
         add_column(&conn, "vocab", "auto_at", "INTEGER")?;
-        add_column(&conn, "readings", "prep", "TEXT")?;
-        add_column(&conn, "readings", "reaction", "TEXT")?;
         add_column(&conn, "cards", "pre_lapse_s", "REAL NOT NULL DEFAULT 0")?;
         add_column(&conn, "cards", "pre_lapse_d", "REAL NOT NULL DEFAULT 0")?;
         add_column(&conn, "error_targets", "hits", "INTEGER NOT NULL DEFAULT 1")?;
@@ -325,6 +284,9 @@ pub fn open(path: &str) -> Result<Connection> {
         if user_version < 5 {
             migrate_fsrs_v5(&conn)?;
         }
+        if user_version < 7 {
+            migrate_writing_v7(&conn)?;
+        }
         if user_version < SCHEMA_VERSION {
             conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         }
@@ -339,16 +301,11 @@ pub fn open(path: &str) -> Result<Connection> {
 fn prune_stale(conn: &Connection, now: i64) {
     let day_start = crate::util::day_bounds(now).0;
     let _ = with_tx(conn, || {
-        // Drop legacy `phrasen:` keys, feeds >7 days old, and reading lookups >180 days old.
-        conn.execute(
-            "DELETE FROM ai_cache WHERE key LIKE 'phrasen:%'
-                OR (key LIKE 'feed:%' AND created_at < ?1)
-                OR (key LIKE 'lesen:%' AND created_at < ?2)",
-            params![now - crate::util::WEEK, now - 180 * 86_400],
-        )?;
         conn.execute("DELETE FROM llm_calls WHERE ts < ?1", [now - 90 * 86_400])?;
         conn.execute("DELETE FROM error_curation_log WHERE curated_at < ?1", [now - 30 * 86_400])?;
         conn.execute("DELETE FROM review_undo WHERE created_at < ?1", [now - 86_400])?;
+        // Skipped questions only serve to keep new ones different.
+        conn.execute("DELETE FROM conversations WHERE scenario = 'uebersprungen' AND created_at < ?1", [now - 60 * 86_400])?;
         conn.execute(
             "DELETE FROM exercises WHERE answered_at IS NULL AND (created_at < ?1 OR (created_at < ?2 AND json_extract(payload, '$.follow_up') IS NOT NULL))",
             params![now - crate::util::WEEK, day_start],
@@ -363,6 +320,19 @@ fn prune_stale(conn: &Connection, now: i64) {
         )?;
         Ok(())
     });
+}
+
+/// Copies a database of an older version to the backups before `open` changes its schema.
+pub fn backup_before_upgrade(path: &str) -> Result<Option<std::path::PathBuf>> {
+    if path == ":memory:" || !std::path::Path::new(path).exists() {
+        return Ok(None);
+    }
+    let conn = Connection::open(path)?;
+    let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    if version >= SCHEMA_VERSION || !has_table(&conn, "attempts")? {
+        return Ok(None);
+    }
+    backup_timestamped_snapshot(&conn, path, "vor-update")
 }
 
 /// Runs planner optimization and checkpoints the WAL on clean shutdown.
@@ -400,6 +370,133 @@ fn add_column(conn: &Connection, table: &str, column: &str, decl: &str) -> Resul
         conn.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {decl}"))?;
     }
     Ok(!has)
+}
+
+fn has_table(conn: &Connection, name: &str) -> Result<bool> {
+    Ok(conn.query_row("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1", [name], |r| r.get(0))?)
+}
+
+/// Scenes of the first conversations, which were fixed in the code instead of stored: (id, title, scene, partner).
+const FIXED_SCENES: [(&str, &str, &str, &str); 3] = [
+    ("frei", "Freies Gespräch", "A relaxed chat between friends about the learner's day and life.", "eine Bekannte"),
+    ("arzt", "Arzttermin vereinbaren", "The learner calls a doctor's practice to make an appointment and describes symptoms.", "Arztpraxis, Anmeldung"),
+    ("film", "Über einen Film sprechen", "Two friends talk about a film or series one of them saw recently.", "ein Freund, der Filme liebt"),
+];
+
+/// A graded text from the former Schreiben tables.
+struct OldText {
+    id: i64,
+    created_at: i64,
+    title: String,
+    task: String,
+    text: String,
+    cefr: String,
+    feedback: serde_json::Value,
+}
+
+/// Stores an old text as a finished conversation (task → text with its correction → comment) and points its attempts there.
+fn move_old_text(conn: &Connection, kind: &str, t: OldText) -> Result<()> {
+    use serde_json::json;
+    let attempt: Option<i64> = conn.query_row("SELECT MAX(id) FROM attempts WHERE kind = ?1 AND ref_id = ?2", params![kind, t.id], |r| r.get(0))?;
+    let list = |key: &str| t.feedback[key].as_array().cloned().unwrap_or_default();
+    let mut feedback = json!({ "corrected": t.feedback["corrected"].as_str().unwrap_or(&t.text), "errors": list("errors"), "better": "" });
+    if let Some(id) = attempt {
+        feedback["attempt_id"] = json!(id);
+    }
+    let field = |v: &serde_json::Value, key: &str| v[key].as_str().unwrap_or_default().trim().to_string();
+    let mut focus: Vec<String> = list("improvements")
+        .iter()
+        .map(|i| format!("„{}“ → „{}“: {}", field(i, "original"), field(i, "better"), field(i, "why")))
+        .collect();
+    let model = field(&t.feedback, "model");
+    if !model.is_empty() {
+        focus.push(format!("Musterfassung: {model}"));
+    }
+    conn.execute(
+        "INSERT INTO conversations (created_at, scenario, cefr, messages, summary, setup) VALUES (?1, 'text', ?2, ?3, ?4, ?5)",
+        params![
+            t.created_at,
+            if t.cefr.is_empty() { "B2" } else { &t.cefr },
+            json!([{ "role": "partner", "text": t.task }, { "role": "learner", "text": t.text, "feedback": feedback }]).to_string(),
+            json!({ "summary": field(&t.feedback, "comment"), "focus": focus, "phrases": [] }).to_string(),
+            json!({ "title": t.title, "context": "", "scenario": "Written exercise: answer the task in the first message.", "role": "", "opening": t.task }).to_string(),
+        ],
+    )?;
+    conn.execute("UPDATE attempts SET kind = 'talk', ref_id = ?3 WHERE kind = ?1 AND ref_id = ?2", params![kind, t.id, conn.last_insert_rowid()])?;
+    Ok(())
+}
+
+/// Version 7: Schreiben and Gespräch became one page, Lesen is gone. Old texts move into `conversations`; their attempts,
+/// errors and suggestions stay. Saved articles, lookups, feeds and leftovers of older versions are dropped.
+fn migrate_writing_v7(conn: &Connection) -> Result<()> {
+    with_tx(conn, || {
+        for (id, title, scene, role) in FIXED_SCENES {
+            conn.execute(
+                "UPDATE conversations SET setup = json_object('title', ?2, 'context', '', 'scenario', ?3, 'role', ?4, 'opening', '')
+                 WHERE setup IS NULL AND scenario = ?1",
+                params![id, title, scene, role],
+            )?;
+        }
+        if has_table(conn, "writings")? {
+            add_column(conn, "writings", "cefr", "TEXT NOT NULL DEFAULT ''")?;
+            add_column(conn, "writings", "source", "TEXT NOT NULL DEFAULT ''")?;
+            let mut stmt = conn.prepare("SELECT id, created_at, title, task, source, text, cefr, feedback FROM writings ORDER BY created_at, id")?;
+            let rows = stmt.query_map([], |r| {
+                let (task, source): (String, String) = (r.get(3)?, r.get(4)?);
+                Ok(OldText {
+                    id: r.get(0)?,
+                    created_at: r.get(1)?,
+                    title: r.get(2)?,
+                    task: [task, source].into_iter().filter(|s| !s.trim().is_empty()).collect::<Vec<_>>().join("\n\n"),
+                    text: r.get(5)?,
+                    cefr: r.get(6)?,
+                    feedback: serde_json::from_str(&r.get::<_, String>(7)?).unwrap_or_default(),
+                })
+            })?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?.into_iter().try_for_each(|t| move_old_text(conn, "write", t))?;
+        }
+        if has_table(conn, "sentence_tasks")? {
+            let mut stmt = conn.prepare(
+                "SELECT id, created_at, title, task, answer, cefr, COALESCE(feedback, '{}') FROM sentence_tasks
+                 WHERE TRIM(COALESCE(answer, '')) <> '' ORDER BY created_at, id",
+            )?;
+            let rows = stmt.query_map([], |r| {
+                let task: serde_json::Value = serde_json::from_str(&r.get::<_, String>(3)?).unwrap_or_default();
+                let field = |key: &str| task[key].as_str().unwrap_or_default().trim().to_string();
+                let chunks: Vec<&str> = task["chunks"].as_array().into_iter().flatten().filter_map(|c| c.as_str()).collect();
+                let labelled = |label: &str, s: String| if s.is_empty() { s } else { format!("{label}: {s}") };
+                Ok(OldText {
+                    id: r.get(0)?,
+                    created_at: r.get(1)?,
+                    title: r.get(2)?,
+                    task: [field("prompt"), field("source"), labelled("Satzanfang", field("starter")), labelled("Ausdrücke", chunks.join(" · "))]
+                        .into_iter()
+                        .filter(|s| !s.is_empty())
+                        .collect::<Vec<_>>()
+                        .join("\n\n"),
+                    text: r.get(4)?,
+                    cefr: r.get(5)?,
+                    feedback: serde_json::from_str(&r.get::<_, String>(6)?).unwrap_or_default(),
+                })
+            })?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?.into_iter().try_for_each(|t| move_old_text(conn, "sentence", t))?;
+        }
+        // Attempts whose text was deleted (and reactions to articles) keep their errors and counts.
+        conn.execute("UPDATE attempts SET kind = 'talk', ref_id = 0 WHERE kind IN ('write', 'sentence', 'read')", [])?;
+        conn.execute_batch(
+            "DROP TABLE IF EXISTS writings;
+             DROP TABLE IF EXISTS sentence_tasks;
+             DROP TABLE IF EXISTS readings;
+             DROP TABLE IF EXISTS weekly_reviews;
+             DROP TABLE IF EXISTS ai_cache;
+             UPDATE settings SET value = json_remove(value, '$.article_sources') WHERE key = 'settings';",
+        )?;
+        let unused: bool = conn.query_row("SELECT COUNT(*) FROM pragma_table_info('vocab') WHERE name = 'chunk_id'", [], |r| r.get(0))?;
+        if unused {
+            conn.execute_batch("ALTER TABLE vocab DROP COLUMN chunk_id")?;
+        }
+        Ok(())
+    })
 }
 
 /// Discards premature or degenerate FSRS fits (e.g. from <21 days of reviews or pre-v5 linear
@@ -492,7 +589,7 @@ fn backfill_review_log(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
-/// Backfills `improvements` from legacy `attempts.feedback` JSON (`improvements`, back-translation `comparison`, and Gespräch `better`).
+/// Backfills `improvements` from legacy `attempts.feedback` JSON (`improvements`, back-translation `comparison`, and Schreiben `better`).
 fn backfill_improvements(conn: &Connection) -> Result<()> {
     let mut stmt = conn.prepare(
         "SELECT a.id, a.created_at, a.feedback FROM attempts a
@@ -592,8 +689,6 @@ pub struct Settings {
     pub ai_in_practice: String,
     /// Text-to-speech playback rate (1.0 = normal).
     pub speech_rate: f64,
-    /// Enabled RSS source ids from `articles::SOURCES`.
-    pub article_sources: Vec<String>,
     /// Number of daily backups to keep, and whether to mirror to iCloud Drive.
     pub backups_keep: u32,
     pub icloud_backup: bool,
@@ -642,8 +737,6 @@ impl Settings {
         }
         self.speech_rate = self.speech_rate.clamp(0.6, 1.4);
         self.backups_keep = self.backups_keep.clamp(1, 365);
-        let known = crate::articles::source_ids();
-        self.article_sources.retain(|s| known.contains(s));
     }
 
     /// Today's effective new topic limit (base + extra).
@@ -688,7 +781,6 @@ impl Default for Settings {
             forms_every: 6,
             ai_in_practice: "sometimes".into(),
             speech_rate: 1.0,
-            article_sources: crate::articles::source_ids(),
             backups_keep: 14,
             icloud_backup: true,
             fsrs_topic: None,
@@ -967,7 +1059,7 @@ pub fn recent_errors_for(conn: &Connection, tag: &str, limit: usize) -> Result<V
 pub struct Attempt {
     pub id: i64,
     pub kind: String,
-    /// Linked row id (`exercises`, `chunks`, `writings`, `sentence_tasks`, `readings`, `conversations`, or `error_targets`; 0 for `bank`/`form`).
+    /// Linked row id (`exercises`, `chunks`, `conversations`, `error_targets` or `stubborn`; 0 for `bank`/`form`).
     pub ref_id: i64,
     pub item_id: Option<String>,
     pub rating: Option<i64>,
@@ -1044,7 +1136,7 @@ pub fn set_attempt_ai_check(conn: &Connection, attempt_id: i64, check: &serde_js
     Ok(())
 }
 
-/// The attempt that stored an answer (e.g. a Schreiben text or a Gespräch message).
+/// The attempt that stored an answer (e.g. one in Schreiben).
 pub fn attempt_for(conn: &Connection, kind: &str, ref_id: i64) -> Result<Vec<(i64, String)>> {
     let mut stmt = conn.prepare("SELECT id, answer FROM attempts WHERE kind = ?1 AND ref_id = ?2 ORDER BY id")?;
     let rows = stmt.query_map(params![kind, ref_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
@@ -1066,7 +1158,7 @@ pub fn store_errors(conn: &Connection, attempt_id: i64, errors: &[ErrorItem], no
     Ok(())
 }
 
-/// Extracts non-trivial idiomatic suggestions (`improvements`, back-translation `comparison`, Gespräch `better`) from feedback JSON.
+/// Extracts non-trivial idiomatic suggestions (`improvements`, back-translation `comparison`, Schreiben `better`) from feedback JSON.
 fn extract_improvements(feedback: &serde_json::Value) -> Vec<crate::prompts::Improvement> {
     let mut out = Vec::new();
     if let Some(list) = feedback.get("improvements").and_then(|v| v.as_array()) {
@@ -1101,7 +1193,7 @@ fn extract_improvements(feedback: &serde_json::Value) -> Vec<crate::prompts::Imp
             out.push(crate::prompts::Improvement {
                 original: original.to_string(),
                 better: better.to_string(),
-                why: "Natürlicher im Gespräch".into(),
+                why: "Natürlicher formuliert".into(),
             });
         }
     }
@@ -2179,44 +2271,25 @@ pub fn list_passages(conn: &Connection) -> Result<Vec<PassageSummary>> {
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
-/// Newest unfinished back-translation passage, if any.
-pub fn open_passage(conn: &Connection) -> Result<Option<PassageSummary>> {
-    Ok(conn
-        .prepare_cached(
-            "SELECT p.id, p.title, p.source, p.created_at, COUNT(c.id), COUNT(c.done_at)
-             FROM passages p JOIN chunks c ON c.passage_id = p.id WHERE p.source <> 'taeglich'
-             GROUP BY p.id HAVING COUNT(c.done_at) < COUNT(c.id)
-             ORDER BY p.created_at DESC LIMIT 1",
-        )?
-        .query_row([], |r| {
-            Ok(PassageSummary {
-                id: r.get(0)?,
-                title: r.get(1)?,
-                source: r.get(2)?,
-                created_at: r.get(3)?,
-                total: r.get(4)?,
-                done: r.get(5)?,
-            })
-        })
-        .optional()?)
-}
-
 /// One set of daily sentences.
 pub struct DailySet {
     pub id: i64,
     pub done: i64,
     pub total: i64,
     pub last_answer: Option<i64>,
+    /// English of the next sentence to translate.
+    pub next: Option<String>,
 }
 
 pub fn latest_daily(conn: &Connection) -> Result<Option<DailySet>> {
     Ok(conn
         .prepare_cached(
-            "SELECT p.id, COUNT(c.done_at), COUNT(c.id), MAX(c.done_at)
+            "SELECT p.id, COUNT(c.done_at), COUNT(c.id), MAX(c.done_at),
+                    (SELECT n.english FROM chunks n WHERE n.passage_id = p.id AND n.done_at IS NULL ORDER BY n.idx LIMIT 1)
              FROM passages p JOIN chunks c ON c.passage_id = p.id
              WHERE p.source = 'taeglich' GROUP BY p.id ORDER BY p.id DESC LIMIT 1",
         )?
-        .query_row([], |r| Ok(DailySet { id: r.get(0)?, done: r.get(1)?, total: r.get(2)?, last_answer: r.get(3)? }))
+        .query_row([], |r| Ok(DailySet { id: r.get(0)?, done: r.get(1)?, total: r.get(2)?, last_answer: r.get(3)?, next: r.get(4)? }))
         .optional()?)
 }
 
@@ -2262,29 +2335,6 @@ pub fn chunk_german_at(conn: &Connection, passage_id: i64, idx: i64) -> Result<O
         .prepare_cached("SELECT german FROM chunks WHERE passage_id = ?1 AND idx = ?2")?
         .query_row(params![passage_id, idx], |r| r.get(0))
         .optional()?)
-}
-
-// ---------- AI cache ----------
-
-/// Stored value with the time it was stored (for entries that expire, e.g. article feeds).
-pub fn cache_entry(conn: &Connection, key: &str) -> Result<Option<(String, i64)>> {
-    Ok(conn
-        .prepare_cached("SELECT value, created_at FROM ai_cache WHERE key = ?1")?
-        .query_row([key], |r| Ok((r.get(0)?, r.get(1)?)))
-        .optional()?)
-}
-
-pub fn cache_get(conn: &Connection, key: &str) -> Result<Option<String>> {
-    Ok(conn
-        .prepare_cached("SELECT value FROM ai_cache WHERE key = ?1")?
-        .query_row([key], |r| r.get(0))
-        .optional()?)
-}
-
-pub fn cache_put(conn: &Connection, key: &str, value: &str, now: i64) -> Result<()> {
-    conn.prepare_cached("INSERT OR REPLACE INTO ai_cache (key, value, created_at) VALUES (?1, ?2, ?3)")?
-        .execute(params![key, value, now])?;
-    Ok(())
 }
 
 // ---------- hints and custom cards ----------
@@ -2541,39 +2591,23 @@ mod tests {
 
         // `with_tx` rolls back on error and on panic.
         let err: Result<()> = with_tx(&conn, || {
-            cache_put(&conn, "lesen:temp", "{}", 1)?;
+            conn.execute("INSERT INTO phrase_rejects VALUES ('fehler', 1)", [])?;
             anyhow::bail!("rollback");
         });
-        assert!(err.is_err() && cache_get(&conn, "lesen:temp").unwrap().is_none());
+        let left = || conn.query_row("SELECT COUNT(*) FROM phrase_rejects", [], |r| r.get::<_, i64>(0)).unwrap();
+        assert!(err.is_err() && left() == 0);
         let pan = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let _ = with_tx(&conn, || -> Result<()> {
-                cache_put(&conn, "lesen:panic", "{}", 1)?;
+                conn.execute("INSERT INTO phrase_rejects VALUES ('panik', 1)", [])?;
                 panic!("boom");
             });
         }));
-        assert!(pan.is_err() && cache_get(&conn, "lesen:panic").unwrap().is_none());
+        assert!(pan.is_err() && left() == 0);
 
-        // Startup prunes stale cache entries and migrates v1 DBs cleanly.
+        // v1 databases migrate cleanly.
         let dir = std::env::temp_dir().join(format!("deutsch-mig-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let db_path = dir.join("test.db");
-        let path_str = db_path.to_str().unwrap();
-        {
-            let c = open(path_str).unwrap();
-            let now = crate::util::now();
-            cache_put(&c, "phrasen:old", "[]", now).unwrap();
-            cache_put(&c, "feed:stale", "[]", now - 8 * 86_400).unwrap();
-            cache_put(&c, "feed:fresh", "[]", now).unwrap();
-            cache_put(&c, "lesen:keep", "{}", now - 30 * 86_400).unwrap();
-        }
-        let reopened = open(path_str).unwrap();
-        assert!(cache_get(&reopened, "phrasen:old").unwrap().is_none());
-        assert!(cache_get(&reopened, "feed:stale").unwrap().is_none());
-        assert!(cache_get(&reopened, "feed:fresh").unwrap().is_some());
-        assert!(cache_get(&reopened, "lesen:keep").unwrap().is_some());
-        drop(reopened);
-
         let v1_path = dir.join("v1.db");
         let v1_str = v1_path.to_str().unwrap();
         {
@@ -2593,6 +2627,80 @@ mod tests {
         let c = get_card(&upgraded, "praeteritum").unwrap().unwrap();
         assert!((c.stability - 45.0).abs() < 1e-9 && (c.pre_lapse_s, c.pre_lapse_d) == (0.0, 0.0));
         drop(upgraded);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn old_texts_become_conversations() {
+        let dir = std::env::temp_dir().join(format!("deutsch-v7-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("deutsch.db");
+        let path = path.to_str().unwrap();
+        assert!(backup_before_upgrade(path).unwrap().is_none(), "nothing to save before the first start");
+        let (write, sentence, orphan, talk);
+        {
+            // A database as version 6 left it (older ones lack `cefr` and `source`).
+            let c = open(path).unwrap();
+            c.execute_batch(
+                "CREATE TABLE writings (id INTEGER PRIMARY KEY, created_at INTEGER NOT NULL, level TEXT NOT NULL, title TEXT NOT NULL,
+                     task TEXT NOT NULL, text TEXT NOT NULL, feedback TEXT NOT NULL, words INTEGER NOT NULL);
+                 CREATE TABLE sentence_tasks (id INTEGER PRIMARY KEY, created_at INTEGER NOT NULL, kind TEXT NOT NULL, cefr TEXT NOT NULL DEFAULT 'B2',
+                     title TEXT NOT NULL DEFAULT '', task TEXT NOT NULL, answer TEXT, feedback TEXT, attempt_id INTEGER);
+                 CREATE TABLE readings (id INTEGER PRIMARY KEY, created_at INTEGER NOT NULL, title TEXT NOT NULL, text TEXT NOT NULL);
+                 CREATE TABLE weekly_reviews (id INTEGER PRIMARY KEY, created_at INTEGER NOT NULL, errors INTEGER NOT NULL, result TEXT NOT NULL);
+                 CREATE TABLE ai_cache (key TEXT PRIMARY KEY, value TEXT NOT NULL, created_at INTEGER NOT NULL);
+                 ALTER TABLE vocab ADD COLUMN chunk_id INTEGER;
+                 INSERT INTO writings VALUES (1, 100, 'guided', 'Lieferung', 'Schreib eine E-Mail.', 'Ich bin gegehen.',
+                     '{\"corrected\":\"Ich bin gegangen.\",\"errors\":[{\"wrong\":\"gegehen\",\"right\":\"gegangen\",\"tag\":\"perfekt\"}],\"improvements\":[{\"original\":\"a\",\"better\":\"b\",\"why\":\"c\"}],\"comment\":\"Gut.\"}', 3);
+                 INSERT INTO sentence_tasks (id, created_at, kind, title, task, answer, feedback) VALUES
+                     (1, 200, 'ausdruck', 'Besuch', '{\"prompt\":\"Wie geht ihr damit um?\",\"starter\":\"\",\"chunks\":[\"in Kauf nehmen\",\"auf Dauer\"]}', 'So.', '{\"corrected\":\"So.\",\"errors\":[],\"comment\":\"\"}'),
+                     (2, 300, 'anfang', 'Offen', '{}', NULL, NULL);
+                 INSERT INTO conversations (id, created_at, scenario, cefr, messages) VALUES (1, 50, 'arzt', 'B2', '[{\"role\":\"partner\",\"text\":\"Guten Tag.\"}]');",
+            )
+            .unwrap();
+            let add = |kind: &str, ref_id: i64| insert_attempt(&c, kind, ref_id, None, "x", &serde_json::json!({}), false, 100).unwrap();
+            (write, sentence, orphan, talk) = (add("write", 1), add("sentence", 1), add("sentence", 9), add("talk", 1));
+            insert_error(&c, write, "perfekt", "gegehen", "gegangen", "", 100).unwrap();
+            let mut s = serde_json::to_value(Settings::default()).unwrap();
+            s["article_sources"] = serde_json::json!(["taz"]);
+            c.execute("INSERT INTO settings VALUES ('settings', ?1)", [s.to_string()]).unwrap();
+            c.pragma_update(None, "user_version", 6).unwrap();
+        }
+        let saved = backup_before_upgrade(path).unwrap().expect("copy before the update");
+        assert!(has_table(&Connection::open(&saved).unwrap(), "writings").unwrap());
+
+        let c = open(path).unwrap();
+        for gone in ["writings", "sentence_tasks", "readings", "weekly_reviews", "ai_cache"] {
+            assert!(!has_table(&c, gone).unwrap(), "{gone}");
+        }
+        let linked = |id: i64| {
+            let a = get_attempt(&c, id).unwrap().unwrap();
+            assert_eq!(a.kind, "talk");
+            a.ref_id
+        };
+        assert_eq!((linked(orphan), linked(talk)), (0, 1));
+        let conv = |id: i64| -> (i64, serde_json::Value, serde_json::Value, serde_json::Value) {
+            let json = |s: Option<String>| s.map_or(serde_json::Value::Null, |s| serde_json::from_str(&s).unwrap());
+            c.query_row("SELECT created_at, messages, summary, setup FROM conversations WHERE id = ?1", [id], |r| {
+                Ok((r.get(0)?, json(r.get(1)?), json(r.get(2)?), json(r.get(3)?)))
+            })
+            .unwrap()
+        };
+        let (at, messages, summary, setup) = conv(linked(write));
+        assert_eq!((at, setup["title"].as_str(), messages[0]["text"].as_str()), (100, Some("Lieferung"), Some("Schreib eine E-Mail.")));
+        assert_eq!((messages[1]["text"].as_str(), messages[1]["feedback"]["attempt_id"].as_i64()), (Some("Ich bin gegehen."), Some(write)));
+        assert_eq!(messages[1]["feedback"]["errors"][0]["right"], "gegangen");
+        assert_eq!((summary["summary"].as_str(), summary["focus"][0].as_str()), (Some("Gut."), Some("„a“ → „b“: c")));
+        let (_, messages, ..) = conv(linked(sentence));
+        assert_eq!(messages[0]["text"], "Wie geht ihr damit um?\n\nAusdrücke: in Kauf nehmen · auf Dauer");
+        assert_eq!(conv(1).3["title"], "Arzttermin vereinbaren");
+        assert_eq!(c.query_row("SELECT COUNT(*) FROM conversations", [], |r| r.get::<_, i64>(0)).unwrap(), 3, "unanswered tasks are dropped");
+        assert_eq!(c.query_row("SELECT COUNT(*) FROM errors WHERE attempt_id = ?1", [write], |r| r.get::<_, i64>(0)).unwrap(), 1);
+        assert!(!c.query_row("SELECT value FROM settings WHERE key = 'settings'", [], |r| r.get::<_, String>(0)).unwrap().contains("article_sources"));
+        assert_eq!(c.query_row("SELECT COUNT(*) FROM pragma_table_info('vocab') WHERE name = 'chunk_id'", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+        assert!(backup_before_upgrade(path).unwrap().is_none(), "only once");
+        drop(c);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2847,7 +2955,7 @@ mod tests {
 
         // Error profile separates free production vs bank, skips forms, and deduplicates recent errors.
         let fb_empty = serde_json::json!({});
-        for (kind, wrong) in [("write", "gehte"), ("talk", "gehte"), ("bank", "denkte"), ("form", "gehte")] {
+        for (kind, wrong) in [("translate", "gehte"), ("talk", "gehte"), ("bank", "denkte"), ("form", "gehte")] {
             let a = insert_attempt(&conn, kind, 0, None, "x", &fb_empty, false, 100).unwrap();
             insert_error(&conn, a, "praeteritum", wrong, "ging", "", 100).unwrap();
         }
@@ -2855,7 +2963,7 @@ mod tests {
         assert_eq!(recent_errors_for(&conn, "praeteritum", 5).unwrap().len(), 2);
 
         // Recording/replacing feedback never pulls FSRS cards forward, skips unlocated errors,
-        // stores Gespräch `better`, and deletes open (but not cleared) `error_targets` on recheck.
+        // stores Schreiben `better`, and deletes open (but not cleared) `error_targets` on recheck.
         let topic = &cur.items[0].id;
         let card = get_card(&conn, topic).unwrap().unwrap();
         save_review(&conn, &card, &fsrs::schedule(&card.memory(), 3, now, &fsrs::TOPIC), now).unwrap();
