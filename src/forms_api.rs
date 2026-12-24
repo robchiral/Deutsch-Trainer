@@ -317,6 +317,7 @@ fn public(f: &Form, c: Option<&FormCard>, now: i64, day_end: i64) -> Value {
         _ => json!({ "id": f.id, "kind": f.kind, "satz": f.satz, "englisch": f.englisch }),
     };
     out["set"] = json!(f.set);
+    out["auto"] = json!(f.auto);
     out["is_new"] = json!(is_new);
     out["learning"] = json!(learning);
     out["flagged"] = json!(flagged);
@@ -354,6 +355,7 @@ pub(crate) struct FormRound {
 
 pub async fn next(State(st): State<Shared>, Query(q): Query<NextQuery>) -> ApiResult<FormRound> {
     let db = st.db();
+    crate::phrases::release_due(&db, util::now())?;
     let settings = db::get_settings(&db)?;
     let opts = QueueOpts {
         set: q.set.as_deref(),
@@ -523,7 +525,9 @@ fn grade(f: &Form, a: &FormAnswer) -> Vec<(String, String, String, bool)> {
             } else {
                 let text = a.gaps.first().map(String::as_str).unwrap_or(&a.text);
                 let ok = f.antworten.iter().any(|x| same(text, x) || (initial && norm(text).to_lowercase() == x.to_lowercase()));
-                vec![("Lösung".into(), text.to_string(), f.antworten.join(" / "), ok)]
+                // Phrase cards accept many variants; the first ones are enough to learn from.
+                let shown = f.antworten.iter().take(3).map(String::as_str).collect::<Vec<_>>().join(" / ");
+                vec![("Lösung".into(), text.to_string(), shown, ok)]
             }
         }
     }
@@ -870,7 +874,8 @@ pub async fn vocab_list(State(st): State<Shared>) -> ApiResult {
             if let Some(m) = obj.as_object_mut() {
                 m.insert("state".into(), json!(card.map_or(fsrs::NEW, |c| c.state)));
                 m.insert("due".into(), json!(card.and_then(|c| c.due).unwrap_or(0)));
-                m.insert("status".into(), json!(vocab_status(v.archived, card, now)));
+                let waiting = v.auto_at == Some(0) && !v.archived;
+                m.insert("status".into(), json!(if waiting { "kommt noch".into() } else { vocab_status(v.archived, card, now) }));
             }
             obj
         })
@@ -1136,7 +1141,7 @@ mod tests {
         let personal = crate::forms::personal_forms(&[db::Vocab {
             id: 7, created_at: 0, en: "trotz + (der Regen)".into(), de: "trotz + Genitiv".into(),
             satz: "Wir gingen trotz ___ spazieren.".into(), antworten: vec!["des Regens".into()],
-            hinweis: String::new(), quelle: String::new(), archived: false,
+            hinweis: String::new(), quelle: String::new(), archived: false, auto_at: None,
         }]);
         let cards = HashMap::from([
             ("verben:gelingen".to_string(), FormCard { priority: 2, ..Default::default() }),

@@ -11,7 +11,7 @@ use crate::prompts::ErrorItem;
 /// Free-production attempt kinds (shared by targeted error practice and level estimation).
 pub const FREE_KINDS_SQL: &str = "('write', 'sentence', 'talk', 'read', 'translate', 'drill')";
 
-const SCHEMA_VERSION: i64 = 5;
+const SCHEMA_VERSION: i64 = 6;
 
 const TABLES_SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -176,6 +176,17 @@ CREATE TABLE IF NOT EXISTS vocab (
     archived_at INTEGER,
     quelle TEXT NOT NULL DEFAULT ''
 );
+CREATE TABLE IF NOT EXISTS phrase_log (
+    kind TEXT NOT NULL,
+    source_id INTEGER NOT NULL,
+    vocab_id INTEGER,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (kind, source_id)
+);
+CREATE TABLE IF NOT EXISTS phrase_rejects (
+    de TEXT PRIMARY KEY COLLATE NOCASE,
+    created_at INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS review_log (
     id INTEGER PRIMARY KEY,
     kind TEXT NOT NULL,
@@ -294,6 +305,7 @@ pub fn open(path: &str) -> Result<Connection> {
         add_column(&conn, "writings", "cefr", "TEXT NOT NULL DEFAULT ''")?;
         add_column(&conn, "writings", "source", "TEXT NOT NULL DEFAULT ''")?;
         add_column(&conn, "vocab", "quelle", "TEXT NOT NULL DEFAULT ''")?;
+        add_column(&conn, "vocab", "auto_at", "INTEGER")?;
         add_column(&conn, "readings", "prep", "TEXT")?;
         add_column(&conn, "readings", "reaction", "TEXT")?;
         add_column(&conn, "cards", "pre_lapse_s", "REAL NOT NULL DEFAULT 0")?;
@@ -540,6 +552,9 @@ pub fn sync_cards(conn: &Connection, cur: &Curriculum) -> Result<()> {
 
 // ---------- settings ----------
 
+/// Phrase cards: Sol finds the literal translations that Terra misses (`PROBE_ONLY=ausdruecke`); nobody waits for it.
+pub const DEFAULT_CARD_MODEL: &str = "chatgpt:gpt-6.2-sol#reasoning=high";
+
 /// Ordered by grading accuracy on `examples/probe.rs`, then availability. OpenAI is skipped once
 /// its daily token budget is used up; ERNIE (Baidu) and Groq run outside Google's capacity pool.
 pub const DEFAULT_MODELS: [&str; 5] = [
@@ -559,6 +574,8 @@ pub struct Settings {
     pub levels: Vec<String>,
     /// Standard model chain, tried in order (later entries are fallbacks).
     pub models: Vec<String>,
+    /// Model that writes phrase cards and daily sentences in the background (the chain's first model is the fallback).
+    pub card_model: String,
     /// Daily token budgets keyed by provider ("openai") or base model spec ("openai:gpt-6-luna").
     /// A model is skipped once its budget is (nearly) used up; the window resets at midnight UTC
     /// (Pacific time for Gemini).
@@ -662,6 +679,7 @@ impl Default for Settings {
             new_forms_per_day: 15,
             levels: LEVELS.iter().map(|l| l.to_string()).collect(),
             models,
+            card_model: DEFAULT_CARD_MODEL.into(),
             token_budgets: BTreeMap::from([("openai".to_string(), 950_000)]),
             retention_topic: fsrs::TOPIC.retention,
             retention_form: fsrs::FORM.retention,
@@ -1107,7 +1125,7 @@ pub fn store_improvements(conn: &Connection, attempt_id: i64, feedback: &serde_j
 
 /// Active custom card IDs only (avoids loading text/JSON when only counts are needed).
 pub fn vocab_active_ids(conn: &Connection) -> Result<Vec<i64>> {
-    let mut stmt = conn.prepare_cached("SELECT id FROM vocab WHERE archived_at IS NULL")?;
+    let mut stmt = conn.prepare_cached("SELECT id FROM vocab WHERE archived_at IS NULL AND COALESCE(auto_at, 1) > 0")?;
     let rows = stmt.query_map([], |r| r.get(0))?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
@@ -2146,7 +2164,7 @@ pub struct PassageSummary {
 pub fn list_passages(conn: &Connection) -> Result<Vec<PassageSummary>> {
     let mut stmt = conn.prepare(
         "SELECT p.id, p.title, p.source, p.created_at, COUNT(c.id), COUNT(c.done_at)
-         FROM passages p LEFT JOIN chunks c ON c.passage_id = p.id GROUP BY p.id ORDER BY p.created_at DESC",
+         FROM passages p LEFT JOIN chunks c ON c.passage_id = p.id WHERE p.source <> 'taeglich' GROUP BY p.id ORDER BY p.created_at DESC",
     )?;
     let rows = stmt.query_map([], |r| {
         Ok(PassageSummary {
@@ -2166,7 +2184,7 @@ pub fn open_passage(conn: &Connection) -> Result<Option<PassageSummary>> {
     Ok(conn
         .prepare_cached(
             "SELECT p.id, p.title, p.source, p.created_at, COUNT(c.id), COUNT(c.done_at)
-             FROM passages p JOIN chunks c ON c.passage_id = p.id
+             FROM passages p JOIN chunks c ON c.passage_id = p.id WHERE p.source <> 'taeglich'
              GROUP BY p.id HAVING COUNT(c.done_at) < COUNT(c.id)
              ORDER BY p.created_at DESC LIMIT 1",
         )?
@@ -2181,6 +2199,37 @@ pub fn open_passage(conn: &Connection) -> Result<Option<PassageSummary>> {
             })
         })
         .optional()?)
+}
+
+/// One set of daily sentences.
+pub struct DailySet {
+    pub id: i64,
+    pub done: i64,
+    pub total: i64,
+    pub last_answer: Option<i64>,
+}
+
+pub fn latest_daily(conn: &Connection) -> Result<Option<DailySet>> {
+    Ok(conn
+        .prepare_cached(
+            "SELECT p.id, COUNT(c.done_at), COUNT(c.id), MAX(c.done_at)
+             FROM passages p JOIN chunks c ON c.passage_id = p.id
+             WHERE p.source = 'taeglich' GROUP BY p.id ORDER BY p.id DESC LIMIT 1",
+        )?
+        .query_row([], |r| Ok(DailySet { id: r.get(0)?, done: r.get(1)?, total: r.get(2)?, last_answer: r.get(3)? }))
+        .optional()?)
+}
+
+/// English side of the last daily sentences, so new ones use other situations.
+pub fn recent_daily_sentences(conn: &Connection, n: usize) -> Result<Vec<String>> {
+    let mut stmt = conn.prepare(
+        "SELECT c.english FROM chunks c JOIN passages p ON p.id = c.passage_id WHERE p.source = 'taeglich' ORDER BY c.id DESC LIMIT ?1",
+    )?;
+    Ok(stmt.query_map([n as i64], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?)
+}
+
+pub fn passage_source(conn: &Connection, id: i64) -> Result<Option<String>> {
+    Ok(conn.prepare_cached("SELECT source FROM passages WHERE id = ?1")?.query_row([id], |r| r.get(0)).optional()?)
 }
 
 pub fn passage_title(conn: &Connection, id: i64) -> Result<Option<String>> {
@@ -2266,6 +2315,8 @@ pub struct Vocab {
     pub archived: bool,
     /// Feedback snippet this card was created from (empty for manual cards).
     pub quelle: String,
+    /// Automatic phrase card (see `phrases.rs`): release time, 0 while it still waits; None for the learner's own cards.
+    pub auto_at: Option<i64>,
 }
 
 fn row_to_vocab(r: &rusqlite::Row) -> rusqlite::Result<Vocab> {
@@ -2280,19 +2331,21 @@ fn row_to_vocab(r: &rusqlite::Row) -> rusqlite::Result<Vocab> {
         created_at: r.get(6)?,
         archived: r.get(7)?,
         quelle: r.get(8)?,
+        auto_at: r.get(9)?,
     })
 }
 
 pub fn vocab_list(conn: &Connection) -> Result<Vec<Vocab>> {
     let mut stmt =
-        conn.prepare_cached("SELECT id, en, de, satz, antworten, hinweis, created_at, archived_at IS NOT NULL, quelle FROM vocab ORDER BY created_at DESC, id DESC")?;
+        conn.prepare_cached("SELECT id, en, de, satz, antworten, hinweis, created_at, archived_at IS NOT NULL, quelle, auto_at FROM vocab ORDER BY created_at DESC, id DESC")?;
     let rows = stmt.query_map([], row_to_vocab)?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
 pub fn vocab_active_list(conn: &Connection) -> Result<Vec<Vocab>> {
     let mut stmt = conn.prepare_cached(
-        "SELECT id, en, de, satz, antworten, hinweis, created_at, 0, quelle FROM vocab WHERE archived_at IS NULL ORDER BY created_at DESC, id DESC",
+        "SELECT id, en, de, satz, antworten, hinweis, created_at, 0, quelle, auto_at FROM vocab
+         WHERE archived_at IS NULL AND COALESCE(auto_at, 1) > 0 ORDER BY created_at DESC, id DESC",
     )?;
     let rows = stmt.query_map([], row_to_vocab)?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -2300,7 +2353,7 @@ pub fn vocab_active_list(conn: &Connection) -> Result<Vec<Vocab>> {
 
 pub fn vocab_get(conn: &Connection, id: i64) -> Result<Option<Vocab>> {
     Ok(conn
-        .prepare_cached("SELECT id, en, de, satz, antworten, hinweis, created_at, archived_at IS NOT NULL, quelle FROM vocab WHERE id = ?1")?
+        .prepare_cached("SELECT id, en, de, satz, antworten, hinweis, created_at, archived_at IS NOT NULL, quelle, auto_at FROM vocab WHERE id = ?1")?
         .query_row([id], row_to_vocab)
         .optional()?)
 }
@@ -2326,11 +2379,16 @@ pub fn vocab_save(
         )?;
         return Ok((id, false));
     }
-    if let Some((existing, was_archived)) = conn
-        .prepare_cached("SELECT id, archived_at IS NOT NULL FROM vocab WHERE de = ?1")?
-        .query_row([de], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, bool>(1)?)))
+    if let Some((existing, was_archived, waiting)) = conn
+        .prepare_cached("SELECT id, archived_at IS NOT NULL, COALESCE(auto_at, 1) = 0 FROM vocab WHERE de = ?1")?
+        .query_row([de], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, bool>(1)?, r.get::<_, bool>(2)?)))
         .optional()?
     {
+        if waiting {
+            // The learner asked for an automatic card that is still waiting: it comes now.
+            conn.execute("UPDATE vocab SET auto_at = ?2 WHERE id = ?1", params![existing, now])?;
+            return Ok((existing, true));
+        }
         if was_archived {
             vocab_set_archived(conn, existing, false, now)?;
             return Ok((existing, true));
@@ -2338,10 +2396,20 @@ pub fn vocab_save(
         return Ok((existing, false));
     }
     conn.execute(
-        "INSERT INTO vocab (en, de, satz, antworten, hinweis, quelle, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-        params![en, de, satz, answers, hinweis, quelle, now],
+        "INSERT INTO vocab (id, en, de, satz, antworten, hinweis, quelle, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        params![next_vocab_id(conn)?, en, de, satz, answers, hinweis, quelle, now],
     )?;
     Ok((conn.last_insert_rowid(), true))
+}
+
+/// SQLite would give a new card the id of a deleted last one, and with it that card's answers in `review_log`.
+pub fn next_vocab_id(conn: &Connection) -> Result<i64> {
+    Ok(conn.query_row(
+        "SELECT 1 + MAX(COALESCE((SELECT MAX(id) FROM vocab), 0), COALESCE((SELECT MAX(vocab_id) FROM phrase_log), 0),
+            COALESCE((SELECT MAX(CAST(SUBSTR(target, 12) AS INTEGER)) FROM review_log WHERE target LIKE 'wortschatz:%'), 0))",
+        [],
+        |r| r.get(0),
+    )?)
 }
 
 /// Looks up a custom card by exact `de` (case-insensitive).
@@ -2371,9 +2439,13 @@ pub fn vocab_set_archived(conn: &Connection, id: i64, archived: bool, now: i64) 
     })
 }
 
-/// Deletes a custom card and its FSRS state.
+/// Deletes a custom card and its FSRS state. A deleted automatic card is remembered so it is not written again.
 pub fn vocab_delete(conn: &Connection, id: i64) -> Result<()> {
     with_tx(conn, || {
+        conn.execute(
+            "INSERT OR IGNORE INTO phrase_rejects (de, created_at) SELECT de, ?2 FROM vocab WHERE id = ?1 AND auto_at IS NOT NULL",
+            params![id, crate::util::now()],
+        )?;
         conn.execute("DELETE FROM vocab WHERE id = ?1", [id])?;
         conn.execute("DELETE FROM form_cards WHERE form_id = ?1", [format!("wortschatz:{id}")])?;
         Ok(())

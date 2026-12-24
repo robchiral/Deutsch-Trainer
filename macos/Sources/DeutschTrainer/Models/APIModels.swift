@@ -36,6 +36,7 @@ struct StatsResponse: Codable {
     var error_practice_open: Int
     var stubborn_open: Int?
     var open_passage: PassageSummary?
+    var daily: DailySentences?
     var today: TodayStats
     var bank: BankStats
     var structures: StructuresStats
@@ -351,6 +352,7 @@ struct FormItem: Codable, Identifiable {
     var id: String
     var kind: String
     var set: String
+    var auto: Bool?
     var is_new: Bool?
     var learning: Bool?
     var flagged: Bool?
@@ -423,6 +425,7 @@ struct VocabCard: Codable, Identifiable, Equatable {
     var created_at: Int64?
     var archived: Bool?
     var quelle: String?
+    var auto_at: Int64?
     var state: Int?
     var due: Int64?
     var status: String?
@@ -683,6 +686,14 @@ struct ReadingPrepareResponse: Codable {
 
 // MARK: - Back-Translation (Rückübersetzung)
 
+/// Daily sentences: `ready`, `done`, `open`, and from `/api/daily` also `preparing` or `off` (no AI).
+struct DailySentences: Codable {
+    var state: String
+    var id: Int64?
+    var done: Int
+    var total: Int
+}
+
 struct PassageSummary: Codable, Identifiable {
     var id: Int64
     var title: String
@@ -708,6 +719,7 @@ struct PassageChunk: Codable, Identifiable {
 struct PassageDetailResponse: Codable {
     var id: Int64
     var title: String
+    var daily: Bool?
     var chunks: [PassageChunk]
 }
 
@@ -948,6 +960,7 @@ struct AppSettings: Codable {
     var new_forms_per_day: Int
     var levels: [String]
     var models: [String]
+    var card_model: String
     var token_budgets: [String: Int]
     var retention_topic: Double
     var retention_form: Double
@@ -1005,6 +1018,7 @@ struct SettingsPutRequest: Encodable {
     var new_forms_per_day: Int
     var levels: [String]
     var models: [String]
+    var card_model: String
     var token_budgets: [String: Int]
     var retention_topic: Double
     var retention_form: Double

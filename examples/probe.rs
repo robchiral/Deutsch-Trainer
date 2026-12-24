@@ -7,7 +7,7 @@
 //! cases of plan and paid models (free tiers stay sequential because of their rate limits).
 //! `PROBE_ONLY=<substr>` runs matching cases with full output; `samples` prints generation
 //! samples only; `folgeaufgaben` prints post-miss follow-up tasks only; `hartnaeckig` prints Hartnäckig rounds only;
-//! `aufgaben` prints AI tasks in Üben only.
+//! `aufgaben` prints AI tasks in Üben only; `ausdruecke` scores automatic phrase cards (selection, duplicates, blind check).
 
 #![allow(dead_code)]
 
@@ -538,6 +538,123 @@ async fn generation_samples(llm: &llm::Llm, cur: &curriculum::Curriculum, spec: 
     lines
 }
 
+/// Real mistakes for the automatic phrase cards: `Card` should become one, `Skip` must not (typo, grammar only, equally
+/// idiomatic, tied to one text), `Known` is covered by an existing card.
+#[derive(Clone, Copy, PartialEq)]
+enum Pick {
+    Card,
+    Skip,
+    Known,
+}
+
+const PHRASE_CASES: [(&str, &str, Pick, &str, &str, &str); 22] = [
+    ("E1", "Das ist warum → Deshalb", Pick::Card, "That is why we should not only learn the dates.", "Das ist warum wir sollen nicht nur die Daten lernen.", "„Deshalb“ für die Folge."),
+    ("E2", "das ist vielleicht warum → vielleicht ist das gerade der Grund, warum", Pick::Card, "but perhaps that is precisely why they remain alive", "aber das ist vielleicht warum sie noch am Leben sind", "Nicht idiomatisch."),
+    ("E3", "noch am Leben → lebendig", Pick::Card, "Some customs change, but they remain alive.", "Natürlich ändern sich einige Gewohnheiten, aber sie sind noch am Leben.", "Bräuche sind „lebendig“."),
+    ("E4", "zeigen an → zeigen", Pick::Card, "A number of studies show that not every examination is equally beneficial.", "Einige Studien zeigen an, dass nicht jede Untersuchung genauso nützlich ist.", "Studien zeigen, dass …"),
+    ("I5", "ist es genug → reicht es", Pick::Card, "sometimes it is enough to monitor the finding at first", "manchmal ist es genug, den Befund zuerst zu überwachen", "„Es reicht“ ist idiomatischer."),
+    ("I6", "gehen zum Arzt nur, wenn → gehen erst zum Arzt, wenn", Pick::Card, "Many people only go to the doctor when they have symptoms", "Viele Leute gehen zum Arzt nur, wenn sie Symptome haben", "„erst“ für den späten Zeitpunkt."),
+    ("E7", "klare Abkommen machen → klare Absprachen treffen", Pick::Known, "we have to make clear agreements", "wir müssen klare Abkommen machen", "Kollokation."),
+    ("E8", "mehr und mehr wichtigen Rollen → eine immer größere Rolle", Pick::Known, "plays an increasingly important role", "spielt mehr und mehr wichtigen Rollen", "immer + Komparativ."),
+    ("I9", "wird es klar → stellt sich heraus", Pick::Known, "it often turns out that", "wird es oft klar, dass", "Idiomatischer."),
+    ("E10", "zu der Leute hören → den Leuten zuhören", Pick::Known, "listen to the people", "zu der Leute hören", "zuhören + Dativ."),
+    ("E11", "schön → schon", Pick::Skip, "I have already read it.", "Ich habe es schön gelesen.", "Tippfehler."),
+    ("E12", "Bufund → Befund", Pick::Skip, "monitor the finding", "den Bufund überwachen", "Rechtschreibung."),
+    ("I13", "hat … gezeigt → zeigte", Pick::Skip, "my grandfather showed me a letter", "hat mein Großvater mir einen Brief gezeigt", "Präteritum statt Perfekt; beides möglich."),
+    ("I14", "Mit meinen Patienten bespreche ich → Ich bespreche mit meinen Patienten", Pick::Skip, "I discuss their age with my patients", "Mit meinen Patienten bespreche ich ihr Alter", "Beides richtig."),
+    ("I15", "das Individuum → den einzelnen Menschen", Pick::Skip, "what political decisions mean for the individual", "was politische Entscheidungen für das Individuum bedeuten", "Beides möglich."),
+    ("E16", "Georgia → Georgien", Pick::Skip, "a trip to Georgia", "eine Reise nach Georgia", "Ländername."),
+    ("E17", "einen → einem", Pick::Skip, "with a festival", "mit einen Fest", "mit + Dativ."),
+    ("E18", "Änderungen → Veränderungen", Pick::Card, "changes can be detected early", "können Änderungen früh entdeckt werden", "Körperliche „Veränderungen“."),
+    ("I19", "mache ich Training im Studio → trainiere ich im Studio", Pick::Card, "", "Zweimal pro Woche mache ich Training im Studio.", "Idiomatischer."),
+    ("E20", "die Zeit, die sie gebrauchen haben → die Zeit, die sie verbracht haben", Pick::Known, "the time they spent with friends", "die Zeit, die sie mit ihren Freunden gebrauchen haben", "Zeit verbringen."),
+    ("I21", "Wenn sie weniger als drei Stunden ist → Wenn sie weniger als drei Stunden dauert", Pick::Known, "", "Wenn die Fahrt weniger als drei Stunden ist, nehme ich den Zug.", "„dauern“."),
+    ("I22", "das von den Anwohnern organisiert wird → von den Bewohnern organisierte", Pick::Skip, "which is organized by the residents", "das von den Anwohnern organisiert wird", "Partizipialattribut."),
+];
+
+/// Automatic phrase cards: writes cards with the model, lets the same model solve them blind and scores the choice.
+/// `PHRASE_SOLVER=<spec>` uses another model as the solver, `PHRASE_FILE=<path>` real mistakes (one line each) instead of
+/// the fixed cases, together with a sample of the daily sentences.
+async fn phrase_samples(llm: &llm::Llm, spec: &str) -> Vec<String> {
+    let dir = std::path::Path::new("data/formen");
+    let mut existing = Vec::new();
+    for file in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let set: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(file.path()).unwrap_or_default()).unwrap_or_default();
+        if matches!(set["kind"].as_str(), Some("satz" | "rektion")) {
+            existing.extend(set["forms"].as_array().into_iter().flatten().map(|f| match f["hinweis"].as_str() {
+                Some(h) if set["kind"] == "rektion" && !h.is_empty() => h.to_string(),
+                _ => f["stichwort"].as_str().unwrap_or_default().to_string(),
+            }));
+        }
+    }
+    let existing = existing.join("; ");
+    let solver = std::env::var("PHRASE_SOLVER").unwrap_or_else(|_| spec.to_string());
+    // Two batches at once, about as many mistakes each as the app collects between two runs.
+    let own = std::env::var("PHRASE_FILE").ok().and_then(|p| std::fs::read_to_string(p).ok());
+    let lines: Vec<String> = match &own {
+        Some(text) => text.lines().map(str::to_string).collect(),
+        None => PHRASE_CASES.iter().map(|(id, change, _, en, own, note)| format!("{id} | {change} | {en} | {own} | {note}")).collect(),
+    };
+    let batch = async |lines: &[String]| -> anyhow::Result<(Vec<prompts::PhraseDraft>, Vec<prompts::PhraseSolution>, f64, f64)> {
+        let (system, user) = prompts::phrase_cards(&lines.join("\n"), &existing, 6);
+        let (drafts, secs) = ask::<prompts::PhraseDrafts>(llm, spec, &system, &user, 0.4).await?;
+        let blind: Vec<(usize, &str, &str)> = drafts.cards.iter().enumerate().map(|(i, c)| (i + 1, c.en.as_str(), c.satz.as_str())).collect();
+        if blind.is_empty() {
+            return Ok((Vec::new(), Vec::new(), secs, 0.0));
+        }
+        let (system, user) = prompts::phrase_solve(&blind);
+        let (s, solve_secs) = ask::<prompts::PhraseSolutions>(llm, &solver, &system, &user, 0.1).await?;
+        let found = (1..=blind.len()).map(|n| s.solutions.iter().find(|x| x.n == n).cloned().unwrap_or_default()).collect();
+        Ok((drafts.cards, found, secs, solve_secs))
+    };
+    let (first, second) = lines.split_at(lines.len() / 2);
+    let (mut cards, mut solutions, mut times) = (Vec::new(), Vec::new(), Vec::new());
+    for part in <[_; 2]>::from(tokio::join!(batch(first), batch(second))) {
+        match part {
+            Ok((c, s, secs, solve)) => {
+                cards.extend(c);
+                solutions.extend(s);
+                times.push(format!("{secs:.0}+{solve:.0}s"));
+            }
+            Err(e) => return vec![format!("  [Ausdrücke] ERROR {e:#}")],
+        }
+    }
+    let mut lines = vec![format!("  [Ausdrücke] {} Karten, Blindprüfung mit {solver} ({})", cards.len(), times.join(", "))];
+    let (mut wrong_pick, mut kept) = (Vec::new(), 0);
+    let mut covered = std::collections::HashSet::new();
+    for (i, c) in cards.iter_mut().enumerate() {
+        let picks: Vec<Pick> = c.ids.iter().filter_map(|id| PHRASE_CASES.iter().find(|p| p.0 == id)).map(|p| p.2).collect();
+        covered.extend(c.ids.iter().cloned());
+        if !picks.contains(&Pick::Card) {
+            wrong_pick.push(c.de.clone());
+        }
+        let checked = prompts::check_draft(c).and_then(|()| {
+            prompts::confirm_draft(c, &solutions[i])
+        });
+        kept += checked.is_ok() as usize;
+        lines.push(format!(
+            "    {} {:?} {}\n        {}\n        {}  →  {}   (Falle: {})\n        {}{}",
+            if checked.is_ok() { '✓' } else { '✗' }, c.ids, c.de, c.en, c.satz, c.antworten.join(" / "), c.falle, c.note,
+            checked.err().map(|e| format!("\n        VERWORFEN: {e}")).unwrap_or_default()
+        ));
+    }
+    if own.is_some() {
+        let phrases: Vec<String> = cards.iter().take(2).map(|c| c.de.clone()).collect();
+        let (system, user) = prompts::daily_sentences(3, &phrases, &[], &[]);
+        match ask::<GeneratedPassage>(llm, spec, &system, &user, 0.8).await {
+            Ok((p, secs)) => lines.push(format!(
+                "    Drei Sätze zu {phrases:?} ({secs:.0}s)\n{}",
+                p.segments.iter().map(|s| format!("        {}\n          {}", s.en, s.de)).collect::<Vec<_>>().join("\n")
+            )),
+            Err(e) => lines.push(format!("    Drei Sätze: ERROR {e:#}")),
+        }
+        return lines;
+    }
+    let missed: Vec<&str> = PHRASE_CASES.iter().filter(|p| p.2 == Pick::Card && !covered.contains(p.0)).map(|p| p.0).collect();
+    lines.push(format!("    => {kept}/{} bestanden · falsch gewählt: {wrong_pick:?} · ausgelassen: {missed:?}", cards.len()));
+    lines
+}
+
 fn default_db_path() -> String {
     if let Ok(path) = std::env::var("DB_PATH")
         && !path.trim().is_empty()
@@ -582,6 +699,7 @@ async fn main() -> anyhow::Result<()> {
                 "folgeaufgaben" => follow_up_samples(&llm, &cur, &spec).await,
                 "hartnaeckig" => stubborn_samples(&llm, &cur, &spec).await,
                 "aufgaben" => drill_samples(llm.clone(), cur.clone(), &spec).await,
+                "ausdruecke" => phrase_samples(&llm, &spec).await,
                 _ => Vec::new(),
             };
             (results, samples)

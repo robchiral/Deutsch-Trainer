@@ -332,7 +332,7 @@ pub(crate) fn reconstruct_sentence(ex: &Exercise, response: &Value) -> Option<St
 }
 
 /// Extracts the sentence from `answer` containing `needle` (preferring word boundaries).
-fn extract_sentence(answer: &str, needle: &str) -> String {
+pub(crate) fn extract_sentence(answer: &str, needle: &str) -> String {
     let answer = answer.trim();
     if answer.is_empty() {
         return String::new();
@@ -361,7 +361,7 @@ fn extract_sentence(answer: &str, needle: &str) -> String {
     }
 }
 
-fn truncate_chars(s: &str, max: usize) -> String {
+pub(crate) fn truncate_chars(s: &str, max: usize) -> String {
     if s.chars().count() <= max {
         s.to_string()
     } else {
@@ -744,6 +744,11 @@ fn apply_curation(conn: &Connection, batch: &CandidateBatch, picks: ErrorCuratio
             let Some(c) = by_key.get(&key) else {
                 continue;
             };
+            // This mistake became a phrase card while the curation was running.
+            if crate::phrases::has_card(conn, &c.kind, c.source_id)? {
+                applied += 1;
+                continue;
+            }
             let focus = {
                 let f = pick.focus.trim();
                 if f.is_empty() {
@@ -877,11 +882,13 @@ fn spawn_curate_bg(st: Shared, immediate: bool) {
 
 /// Triggers background curation once enough candidates accumulate or after idle time.
 pub fn maybe_spawn_curate(st: Shared) {
+    crate::phrases::maybe_spawn(&st);
     spawn_curate_bg(st, false);
 }
 
 /// Triggers background curation immediately at a finished-task boundary if any uncurated items exist.
 pub fn spawn_curate_now(st: Shared) {
+    crate::phrases::maybe_spawn(&st);
     spawn_curate_bg(st, true);
 }
 

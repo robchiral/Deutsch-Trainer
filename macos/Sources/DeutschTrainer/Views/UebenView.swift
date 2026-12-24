@@ -14,7 +14,7 @@ struct UebenView: View {
         case aiDrill(id: UUID, card: CardInfo, exercise: AIDrillExercise, ai: Bool)
         case formRound(id: UUID, items: [FormItem], startIndex: Int)
         case waiting(seconds: Int, hold: Bool, onNow: () -> Void, onDue: () -> Void)
-        case done(stats: StatsResponse?, todayErrors: [ErrorHistoryEntry])
+        case done(stats: StatsResponse?, daily: DailySentences?, todayErrors: [ErrorHistoryEntry])
     }
 
     private enum RatedDrillSource {
@@ -130,7 +130,11 @@ struct UebenView: View {
                         onAnswered: { attemptID, roundItems, idx in
                             pushUndo(.formAnswer(attemptID: attemptID, items: roundItems, index: idx))
                         },
-                        onUndoRequest: { performUndo() }
+                        onUndoRequest: { performUndo() },
+                        onDiscarded: {
+                            undoStack.removeAll()
+                            syncUndoAction()
+                        }
                     )
                     .id(id)
                 } side: {
@@ -163,8 +167,8 @@ struct UebenView: View {
                     EmptyView()
                 }
 
-            case .done(let stats, let todayErrors):
-                doneView(width: width, stats: stats, todayErrors: todayErrors)
+            case .done(let stats, let daily, let todayErrors):
+                doneView(width: width, stats: stats, daily: daily, todayErrors: todayErrors)
             }
         }
         .task(id: "\(filter.rawValue)|\(ahead)|\(formSet ?? "")") {
@@ -513,7 +517,7 @@ struct UebenView: View {
     // MARK: - Done Screen
 
     @ViewBuilder
-    private func doneView(width: CGFloat, stats: StatsResponse?, todayErrors: [ErrorHistoryEntry]) -> some View {
+    private func doneView(width: CGFloat, stats: StatsResponse?, daily: DailySentences?, todayErrors: [ErrorHistoryEntry]) -> some View {
         if filter == .formen, let formSet, !formSet.isEmpty {
             PanelCard {
                 Text("Gerade nichts fällig").font(.system(size: 20, weight: .bold)).foregroundStyle(Theme.text)
@@ -584,6 +588,10 @@ struct UebenView: View {
                         .buttonStyle(AppSecondaryButtonStyle())
                     }
                     .padding(.top, 4)
+                }
+
+                if let daily {
+                    DailySentencesCard(daily: daily)
                 }
 
                 if moreTopics || moreForms {
@@ -849,12 +857,13 @@ struct UebenView: View {
 
     private func showDone(generation: Int) async {
         async let statsTask: StatsResponse? = try? await app.api.get("/api/stats")
+        async let dailyTask: DailySentences? = try? await app.api.get("/api/daily")
         async let historyTask: ErrorHistoryResponse? = try? await app.api.get("/api/errors/history?days=1&source=all")
-        let (stats, hist) = await (statsTask, historyTask)
+        let (stats, daily, hist) = await (statsTask, dailyTask, historyTask)
         guard generation == loadGeneration, !Task.isCancelled else { return }
         if let stats { app.applyBadgesFromStats(stats) }
         let onlyErrors = (hist?.items ?? []).filter { $0.kind == "error" }
-        screen = .done(stats: stats, todayErrors: onlyErrors)
+        screen = .done(stats: stats, daily: daily, todayErrors: onlyErrors)
     }
 
     private func startWaiting(seconds: Int, hold: Bool, onNow: @escaping () -> Void, onDue: @escaping () -> Void) {
