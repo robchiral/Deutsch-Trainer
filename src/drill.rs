@@ -427,6 +427,9 @@ pub struct NextQuery {
 /// Serves the next Üben item: follow-up after a miss, AI task when selected, or bank exercise.
 pub async fn next(State(st): State<Shared>, Query(q): Query<NextQuery>) -> ApiResult {
     let now = util::now();
+    // Ready by the time the queue is empty, also when the app stays open past midnight.
+    crate::passages::maybe_prepare_daily(&st);
+    crate::phrases::release_due(&st.db(), now)?;
     let (day_start, day_end) = util::day_bounds(now);
     let (item, card, bank_ex, use_ai, ai_ready, misses, prefetch_targets, early, due_in) = {
         let db = st.db();

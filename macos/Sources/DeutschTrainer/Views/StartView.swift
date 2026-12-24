@@ -806,6 +806,44 @@ private struct StackedBarChartView: View {
     }
 }
 
+/// The daily sentences at the end of Üben; waits for them while they are still being written.
+/// Starts with a loaded state: SwiftUI never runs `.task` on a view without content.
+struct DailySentencesCard: View {
+    @EnvironmentObject var app: AppModel
+    @State private var daily: DailySentences
+
+    init(daily: DailySentences) {
+        _daily = State(initialValue: daily)
+    }
+
+    var body: some View {
+        Group {
+            if daily.state == "ready" || daily.state == "preparing" {
+                PanelCard {
+                    HStack(spacing: 12) {
+                        Text("Drei Sätze zum Abschluss")
+                            .font(Theme.Typography.panelTitle)
+                            .foregroundStyle(Theme.text)
+                        Spacer()
+                        Button(daily.state == "preparing" ? "Wird vorbereitet …" : (daily.done > 0 ? "Weiter · \(daily.done)/\(daily.total)" : "Übersetzen")) {
+                            app.navigate(to: .translate(id: daily.id))
+                        }
+                        .buttonStyle(AppPrimaryButtonStyle())
+                        .disabled(daily.state == "preparing")
+                    }
+                }
+            }
+        }
+        .task {
+            while daily.state == "preparing" {
+                try? await Task.sleep(nanoseconds: 3_000_000_000)
+                guard !Task.isCancelled else { return }
+                if let next: DailySentences = try? await app.api.get("/api/daily") { daily = next }
+            }
+        }
+    }
+}
+
 /// Reusable "Anwenden" quick-launch panel used on both Start and the Üben done screen.
 struct AnwendenCard: View {
     @EnvironmentObject var app: AppModel
@@ -817,6 +855,7 @@ struct AnwendenCard: View {
         let writeDraft = app.loadWriteDraft()
         let sentenceDraft = app.loadSentenceDraft()
         let openPassage = stats.open_passage
+        let daily = stats.daily?.state == "ready" ? stats.daily : nil
 
         let writeParts: [String] = [
             (today?.write ?? 0) > 0 ? "\(today?.write ?? 0) \((today?.write ?? 0) == 1 ? "Text" : "Texte")" : nil,
@@ -836,6 +875,7 @@ struct AnwendenCard: View {
         let transN = today?.translate ?? 0
         let transSub: (String, Bool) = {
             if let op = openPassage { return ("Weiter: \(op.title) · \(op.done)/\(op.total)", false) }
+            if let daily { return ("Drei Sätze · \(daily.done)/\(daily.total)", false) }
             return (transN > 0 ? "Heute \(transN) \(transN == 1 ? "Abschnitt" : "Abschnitte")" : "Heute noch nicht", transN > 0)
         }()
 
@@ -855,7 +895,7 @@ struct AnwendenCard: View {
                         app.navigate(to: .gespraech())
                     }
                     AnwendenTile(icon: SidebarArea.translate.symbol, title: "Rückübersetzung", sub: transSub.0, done: transSub.1) {
-                        app.navigate(to: .translate(id: openPassage?.id))
+                        app.navigate(to: .translate(id: openPassage?.id ?? daily?.id))
                     }
                     AnwendenTile(icon: SidebarArea.lesen.symbol, title: "Lesen", sub: readSub.0, done: readSub.1) {
                         app.navigate(to: .lesen())

@@ -2,6 +2,7 @@
 //! learner translates each chunk back and compares with the original.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Duration;
 
 use anyhow::{Result, bail};
@@ -20,6 +21,12 @@ use crate::prompts::{self, BacktranslationFeedback, GeneratedPassage, Translatio
 use crate::{Shared, text, util};
 
 const BATCH: usize = 10;
+/// `passages.source` of the daily sentences (one chunk per sentence, not listed among the texts).
+const DAILY: &str = "taeglich";
+const DAILY_SENTENCES: usize = 3;
+/// Pause after a failed attempt to write the daily sentences.
+const DAILY_RETRY_SECS: i64 = 10 * 60;
+static DAILY_FAILED_AT: AtomicI64 = AtomicI64::new(0);
 const MAX_TRANSLATE_CONCURRENCY: usize = 3;
 
 async fn translate_batch(st: Shared, batch: Vec<(usize, String)>) -> Result<Vec<(usize, String)>> {
@@ -95,8 +102,79 @@ pub struct GenRequest {
     sentences: u32,
 }
 
+/// State of today's sentences: `ready` (open or started, also left over from an earlier day), `done` for today,
+/// or `open` – still to be written.
+pub fn daily_state(conn: &rusqlite::Connection, now: i64) -> Result<Value> {
+    let (state, id, done, total) = match db::latest_daily(conn)? {
+        Some(s) if s.done < s.total => ("ready", Some(s.id), s.done, s.total),
+        Some(s) if s.last_answer.is_some_and(|t| t >= util::day_bounds(now).0) => ("done", Some(s.id), s.done, s.total),
+        _ => ("open", None, 0, DAILY_SENTENCES as i64),
+    };
+    Ok(json!({ "state": state, "id": id, "done": done, "total": total }))
+}
+
+/// Writes today's sentences in the background unless they exist; true while they are being written.
+pub fn maybe_prepare_daily(st: &Shared) -> bool {
+    let now = util::now();
+    if st.is_inflight(DAILY) {
+        return true;
+    }
+    let wanted = || -> Result<bool> {
+        let db = st.db();
+        Ok(daily_state(&db, now)?["state"] == "open"
+            && now - DAILY_FAILED_AT.load(Ordering::Relaxed) >= DAILY_RETRY_SECS
+            && ai::background_ready(&db, &st.llm, &db::get_settings(&db)?, now)?)
+    };
+    if !wanted().unwrap_or(false) {
+        return false;
+    }
+    let Ok(guard) = st.try_inflight(DAILY) else { return true };
+    let st = st.clone();
+    tokio::spawn(async move {
+        let _guard = guard;
+        if let Err(e) = write_daily(&st).await {
+            DAILY_FAILED_AT.store(util::now(), Ordering::Relaxed);
+            eprintln!("Tägliche Sätze: {e:#}");
+        }
+    });
+    true
+}
+
+async fn write_daily(st: &Shared) -> Result<()> {
+    let now = util::now();
+    let focus = weak_topics(st, 2)?;
+    let (phrases, avoid) = {
+        let db = st.db();
+        (crate::phrases::seeds(&db, now, 2)?, db::recent_daily_sentences(&db, 5 * DAILY_SENTENCES)?)
+    };
+    let (system, user) = prompts::daily_sentences(DAILY_SENTENCES, &phrases, &focus, &avoid);
+    let p: GeneratedPassage = ai::ask_background(st, &system, &user, 0.8).await?;
+    let pairs: Vec<(String, String)> = p
+        .segments
+        .iter()
+        .map(|s| (text::squash_ws(&s.de), text::squash_ws(&s.en)))
+        .filter(|(de, en)| (4..=26).contains(&de.split_whitespace().count()) && !en.is_empty())
+        .take(DAILY_SENTENCES)
+        .collect();
+    if pairs.len() < DAILY_SENTENCES {
+        bail!("nur {} brauchbare Sätze", pairs.len());
+    }
+    db::insert_passage(&st.db(), "Drei Sätze", DAILY, &pairs, now)?;
+    Ok(())
+}
+
+/// Today's sentences; starts writing them if they are missing.
+pub async fn daily(State(st): State<Shared>) -> ApiResult {
+    let preparing = maybe_prepare_daily(&st);
+    let mut out = daily_state(&st.db(), util::now())?;
+    if out["state"] == "open" {
+        out["state"] = json!(if preparing { "preparing" } else { "off" });
+    }
+    Ok(Json(out))
+}
+
 fn recent_passage_titles(conn: &rusqlite::Connection) -> Result<Vec<String>> {
-    let mut stmt = conn.prepare("SELECT title FROM passages ORDER BY id DESC LIMIT 10")?;
+    let mut stmt = conn.prepare("SELECT title FROM passages WHERE source <> 'taeglich' ORDER BY id DESC LIMIT 10")?;
     Ok(stmt.query_map([], |r| r.get::<_, String>(0))?.filter_map(|r| r.ok()).collect())
 }
 
@@ -155,7 +233,7 @@ pub async fn list(State(st): State<Shared>) -> ApiResult {
 pub async fn get(State(st): State<Shared>, Path(id): Path<i64>) -> ApiResult {
     let db = st.db();
     let title = db::passage_title(&db, id)?.ok_or_else(|| not_found("Text"))?;
-    Ok(Json(json!({ "id": id, "title": title, "chunks": db::passage_chunks(&db, id)? })))
+    Ok(Json(json!({ "id": id, "title": title, "daily": db::passage_source(&db, id)?.as_deref() == Some(DAILY), "chunks": db::passage_chunks(&db, id)? })))
 }
 
 pub async fn delete(State(st): State<Shared>, Path(id): Path<i64>) -> ApiResult {
@@ -208,12 +286,16 @@ pub async fn grade(st: &Shared, chunk: &Chunk, answer: &str) -> Result<Backtrans
     let context = {
         let db = st.db();
         let mut parts = Vec::new();
-        if chunk.idx >= 2
+        // The daily sentences are independent of each other.
+        let connected = db::passage_source(&db, chunk.passage_id)?.as_deref() != Some(DAILY);
+        if connected
+            && chunk.idx >= 2
             && let Some(prev2) = db::chunk_german_at(&db, chunk.passage_id, chunk.idx - 2)?
         {
             parts.push(prev2);
         }
-        if chunk.idx >= 1
+        if connected
+            && chunk.idx >= 1
             && let Some(prev1) = db::chunk_german_at(&db, chunk.passage_id, chunk.idx - 1)?
         {
             parts.push(prev1);
@@ -270,4 +352,30 @@ pub async fn answer(State(st): State<Shared>, Path(id): Path<i64>, Json(req): Js
         "feedback": feedback,
         "original": chunk.german,
     })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn daily_sentences_stay_until_done_and_come_back_the_next_day() {
+        let conn = db::open(":memory:").unwrap();
+        let now = 1_800_000_000;
+        let state = |at: i64| daily_state(&conn, at).unwrap()["state"].as_str().unwrap().to_string();
+        assert_eq!(state(now), "open");
+        let pairs: Vec<(String, String)> = (0..3).map(|i| (format!("Satz {i}."), format!("Sentence {i}."))).collect();
+        let id = db::insert_passage(&conn, "Drei Sätze", DAILY, &pairs, now).unwrap();
+        assert_eq!(state(now), "ready");
+        // Left over from yesterday: still the same sentences, nothing piles up.
+        assert_eq!(state(now + 86_400), "ready");
+        for c in db::passage_chunks(&conn, id).unwrap() {
+            db::mark_chunk_done(&conn, c.id, now).unwrap();
+        }
+        assert_eq!(state(now), "done");
+        assert_eq!(state(now + 86_400), "open");
+        // They are no text: neither in the list nor offered as "Weiter".
+        assert!(db::list_passages(&conn).unwrap().is_empty());
+        assert_eq!(db::recent_daily_sentences(&conn, 2).unwrap(), ["Sentence 2.", "Sentence 1."]);
+    }
 }

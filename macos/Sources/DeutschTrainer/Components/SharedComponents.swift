@@ -2328,6 +2328,23 @@ struct CorrectionSectionView: View {
     let errors: [ErrorItem]
     var meaningOK: Bool? = nil
     var meaningNote: String? = nil
+    /// Wording first, then grammar; spelling and commas folded away below.
+    var phrasesFirst = false
+
+    private static let minorTags: Set<String> = ["rechtschreibung", "gross-klein", "kommasetzung"]
+    private static let phraseTags: Set<String> = [
+        "wortwahl", "verben-praeposition", "adjektive-praeposition", "nomen-praeposition", "funktionsverbgefuege",
+    ]
+
+    private var mainErrors: [ErrorItem] {
+        guard phrasesFirst else { return errors }
+        let main = errors.filter { !Self.minorTags.contains($0.tag) }
+        return main.filter { Self.phraseTags.contains($0.tag) } + main.filter { !Self.phraseTags.contains($0.tag) }
+    }
+
+    private var minorErrors: [ErrorItem] {
+        phrasesFirst ? errors.filter { Self.minorTags.contains($0.tag) } : []
+    }
 
     private var unchanged: Bool {
         TextUtilities.normalizeWhitespace(answer) == TextUtilities.normalizeWhitespace(corrected)
@@ -2359,14 +2376,22 @@ struct CorrectionSectionView: View {
                 DiffTextView(original: answer, corrected: corrected)
             }
 
-            if !errors.isEmpty {
-                VStack(alignment: .leading, spacing: 0) {
-                    ForEach(Array(errors.enumerated()), id: \.offset) { idx, e in
-                        if idx > 0 { Divider().overlay(Theme.border).padding(.vertical, 9) }
-                        ErrorRowView(error: e, unchanged: unchanged, correctedSentence: TextUtilities.sentenceContaining(corrected, phrase: e.right))
-                    }
+            if !mainErrors.isEmpty {
+                errorRows(mainErrors).padding(.top, 4)
+            }
+            if !minorErrors.isEmpty {
+                SimpleDisclosure("Rechtschreibung und Kommas (\(minorErrors.count))", tintLabel: false) {
+                    errorRows(minorErrors)
                 }
-                .padding(.top, 4)
+            }
+        }
+    }
+
+    private func errorRows(_ list: [ErrorItem]) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(list.enumerated()), id: \.offset) { idx, e in
+                if idx > 0 { Divider().overlay(Theme.border).padding(.vertical, 9) }
+                ErrorRowView(error: e, unchanged: unchanged, correctedSentence: TextUtilities.sentenceContaining(corrected, phrase: e.right))
             }
         }
     }

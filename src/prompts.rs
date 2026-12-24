@@ -593,6 +593,162 @@ JSON only: {{\"de\": \"...\", \"en\": \"...\", \"note\": \"...\", \"satz\": \"..
     (system, user)
 }
 
+// ---------- Ausdrücke: automatic English → German phrase cards from the learner's own mistakes ----------
+
+/// One card proposed by `phrase_cards`; it only becomes a card after `phrase_solve` confirms it (see `phrases.rs`).
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PhraseDraft {
+    /// Candidate ids this card covers ("E42", "I7").
+    pub ids: Vec<String>,
+    /// Dictionary form (label, also used against duplicates).
+    pub de: String,
+    /// Complete English sentence whose wording invites the literal translation.
+    pub en: String,
+    /// Its idiomatic German translation with 1–3 `___` for the expression.
+    pub satz: String,
+    pub antworten: Vec<String>,
+    /// The literal rendering of the gaps an English speaker would write; must be wrong here.
+    pub falle: String,
+    pub note: String,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PhraseDrafts {
+    pub cards: Vec<PhraseDraft>,
+}
+
+/// Blind check of one card: what a careful native speaker would put into the gaps.
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PhraseSolution {
+    pub n: usize,
+    pub fills: Vec<String>,
+    /// Whether the German sentence with the best fill is a natural, complete translation of the English one.
+    pub natural: bool,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PhraseSolutions {
+    pub solutions: Vec<PhraseSolution>,
+}
+
+/// Picks the reusable phrases among the learner's mistakes and writes one English → German card for each.
+/// `existing`: labels of all cards the learner already has or has discarded.
+pub fn phrase_cards(candidates: &str, existing: &str, max: usize) -> (String, String) {
+    let lang = EXPLAIN_LANG;
+    let system = format!(
+        "Experienced German teacher for English speakers. Turn the learner's real mistakes into spaced-repetition cards that train \
+English → idiomatic German where the learner translates literally. {LEARNER}\n\
+SELECT (few and excellent; 0 cards is a good answer):\n\
+- Take a mistake only if it shows a reusable multi-word expression, collocation, verb pattern or word choice of everyday or \
+professional German that English wording leads astray, and that the learner will need again in other topics.\n\
+- Judge the learner's whole sentence against its English source, not only the short 'wrong → right' pair ('warum → der Grund, warum' \
+hides a copied \"that is why\"), and whatever the note calls \"also possible\": a copied English construction is worth a card.\n\
+- Most valuable first: sentence patterns and connectors (that's why, it's enough to, only … when), verb patterns, collocations. \
+A single noun only if it is a frequent false friend. Mistakes marked REPEATED always get a card unless it exists.\n\
+- SKIP misspellings and slips, pure endings/gender/case/word order, names, content errors, pairs where the learner's version is \
+equally idiomatic (style, synonym, tense), and rewrites that only make sense in that one text.\n\
+- SKIP every expression already in EXISTING, also under another wording, form or sentence. Never write two cards for the same expression.\n\
+- Several mistakes with the same cause → ONE card listing all their ids.\n\
+CARD:\n\
+- 'en': one natural English sentence (6–14 words) in a NEW everyday situation, using the English wording that causes the literal translation.\n\
+- 'satz': its idiomatic, complete German translation with 1–3 ___ replacing exactly the expression (one ___ per connected stretch). \
+Everything else stays visible; no answer word or stem elsewhere in the sentence.\n\
+- The gaps must be decidable: 'en' + the visible German leave only the target expression (and close variants). If several unrelated \
+wordings would fit, change the sentence.\n\
+- 'antworten': complete gap fillings, best first, incl. every equally natural variant (several gaps joined with ' | ').\n\
+- 'falle': the literal filling an English speaker would write into the same gaps; it must be wrong or clearly unidiomatic here.\n\
+- 'de': dictionary form of the expression ('sich an etw. gewöhnen'), no sentence.\n\
+- 'note': ≤20 words in {lang}: why the literal version fails, as contrast (\"nicht „…“\").\n\
+JSON only: {{\"cards\": [{{\"ids\": [\"E1\"], \"de\": \"...\", \"en\": \"...\", \"satz\": \"...\", \"antworten\": [\"...\"], \"falle\": \"...\", \"note\": \"...\"}}]}}"
+    );
+    let existing = if existing.is_empty() { "(none)" } else { existing };
+    (system, format!("EXISTING:\n{existing}\n\nMISTAKES (id | wrong → right | English source | learner's sentence | note), at most {max} cards:\n{candidates}"))
+}
+
+/// Blind solver for drafted cards: sees neither the intended answer nor the trap. `cards`: (number, English, gapped German).
+pub fn phrase_solve(cards: &[(usize, &str, &str)]) -> (String, String) {
+    let system = "Careful native German editor. Each entry has an English sentence and its German translation with gaps ___.\n\
+- 'fills': every filling that makes the German an idiomatic translation of the English, most natural first, at most 6 \
+(several gaps joined with ' | '). Leave out fillings a careful native speaker would correct.\n\
+- 'natural': true only if the German with your first filling is grammatical, idiomatic and says the same as the English.\n\
+JSON only: {\"solutions\": [{\"n\": 1, \"fills\": [\"...\"], \"natural\": true}]} (one entry per number)."
+        .to_string();
+    let user = cards.iter().map(|(n, en, satz)| format!("[{n}] {en}\n    {satz}")).collect::<Vec<_>>().join("\n");
+    (system, user)
+}
+
+/// Compares fillings regardless of case, spacing and punctuation ("Es ist | gewöhnt" = "es ist|gewöhnt").
+pub fn fill_key(s: &str) -> String {
+    s.split('|').map(|p| crate::text::word_tokens(p).join(" ")).collect::<Vec<_>>().join("|")
+}
+
+/// From this many natural fillings the card's author did not foresee, the sentence tests guessing, not the expression.
+const MAX_UNFORESEEN: usize = 4;
+
+/// Checks the shape of a drafted card; the blind solver decides about its content.
+pub fn check_draft(d: &PhraseDraft) -> Result<(), String> {
+    let gaps = d.satz.matches("___").count();
+    let filled = |a: &str| a.split('|').count() == gaps && a.split('|').all(|p| !p.trim().is_empty());
+    if d.de.trim().is_empty() || d.en.split_whitespace().count() < 4 || d.note.trim().is_empty() {
+        return Err("unvollständig".into());
+    }
+    if !(1..=3).contains(&gaps) {
+        return Err(format!("{gaps} Lücken"));
+    }
+    if d.satz.replace("___", " ").split_whitespace().filter(|w| w.chars().any(char::is_alphabetic)).count() < 2 {
+        return Err("zu wenig Kontext im deutschen Satz".into());
+    }
+    if d.antworten.is_empty() || !d.antworten.iter().all(|a| filled(a)) {
+        return Err("Antworten passen nicht zu den Lücken".into());
+    }
+    if d.antworten.iter().any(|a| fill_key(a) == fill_key(&d.falle)) {
+        return Err("die Falle steht unter den Antworten".into());
+    }
+    let parts: Vec<String> = d.antworten.iter().flat_map(|a| a.split('|')).map(|p| p.trim().to_string()).collect();
+    if let Some(leak) = crate::bank::answer_elsewhere(&d.satz, &parts, 4) {
+        return Err(format!("„{leak}“ steht schon im Satz"));
+    }
+    Ok(())
+}
+
+/// Accepts a drafted card only if the blind solver arrives at the intended answer and never at the literal trap.
+/// Its other natural fillings become accepted answers, so a right answer is not marked wrong later.
+pub fn confirm_draft(d: &mut PhraseDraft, sol: &PhraseSolution) -> Result<(), String> {
+    let gaps = d.satz.matches("___").count();
+    let fills: Vec<String> = sol
+        .fills
+        .iter()
+        .filter(|f| f.split('|').count() == gaps && f.split('|').all(|p| !p.trim().is_empty()))
+        .map(|f| f.split('|').map(str::trim).collect::<Vec<_>>().join(" | "))
+        .collect();
+    if !sol.natural {
+        return Err("Übersetzung nicht natürlich".into());
+    }
+    if fills.iter().any(|f| fill_key(f) == fill_key(&d.falle)) {
+        return Err(format!("„{}“ ist gar nicht falsch", d.falle));
+    }
+    let intended: Vec<String> = d.antworten.iter().map(|a| fill_key(a)).collect();
+    // The first fillings count: an expression only named last is not what the sentence asks for.
+    if !fills.iter().take(3).any(|f| intended.contains(&fill_key(f))) {
+        return Err(format!("nicht eindeutig (gelöst: {})", fills.join(" / ")));
+    }
+    let unforeseen: Vec<String> = fills.into_iter().filter(|f| !intended.contains(&fill_key(f))).collect();
+    // "reicht es schon" only extends "reicht es"; it does not make the sentence ambiguous.
+    let extends = |f: &str| {
+        let words = crate::text::word_tokens(f);
+        d.antworten.iter().any(|a| crate::text::word_tokens(a).iter().all(|w| words.contains(w)))
+    };
+    if unforeseen.iter().filter(|f| !extends(f)).count() >= MAX_UNFORESEEN {
+        return Err(format!("zu offen (auch {})", unforeseen.join(" / ")));
+    }
+    d.antworten.extend(unforeseen);
+    Ok(())
+}
+
 // ---------- phrases with a vocabulary card (Rückübersetzung hints, Lesen, Gespräch summary) ----------
 
 /// A phrase together with its vocabulary card.
@@ -1323,6 +1479,31 @@ pub struct Segment {
     pub en: String,
 }
 
+/// The daily sentences after Üben: independent single sentences that need the learner's own difficult phrases.
+pub fn daily_sentences(n: usize, phrases: &[String], focus: &[&Item], avoid: &[String]) -> (String, String) {
+    let system = format!(
+        "Write independent English → German translation sentences for a short daily exercise. {LEARNER}\n\
+- Each is ONE sentence (8–16 German words) that people really say or write at work, at home, with friends or about the news. \
+Different situations; no names needed, no context required.\n\
+- 'en': what a native English speaker would naturally say. Where English and German word things differently, keep the English \
+wording – that difference is the exercise.\n\
+- 'de': the most idiomatic German for it, same information.\n\
+- PHRASES: each one must be the natural solution in one of the sentences, in a new situation. GRAMMAR: use where it fits naturally.\n\
+JSON only: {{\"segments\": [{{\"de\": \"...\", \"en\": \"...\"}}]}}"
+    );
+    let mut user = format!("Number of sentences: {n}");
+    if !phrases.is_empty() {
+        user.push_str(&format!("\nPHRASES: {}", phrases.join("; ")));
+    }
+    if !focus.is_empty() {
+        user.push_str(&format!("\nGRAMMAR: {}", focus.iter().map(|i| i.title.as_str()).collect::<Vec<_>>().join("; ")));
+    }
+    if !avoid.is_empty() {
+        user.push_str(&format!("\nDon't repeat situations from: {}", avoid.join(" | ")));
+    }
+    (system, user)
+}
+
 /// `focus`: grammar topics the learner often gets wrong – the text uses them where they fit, so translating it back
 /// makes the learner produce them.
 pub fn passage_generate(topic: &str, level: &str, text_type: &str, sentences: u32, focus: &[&Item], avoid: &[String]) -> (String, String) {
@@ -1341,6 +1522,59 @@ JSON only: {{\"title\": \"German title\", \"segments\": [{{\"de\": \"...\", \"en
         user.push_str(&format!("\nAvoid repeating recent titles/themes: {}", avoid.join("; ")));
     }
     (system, user)
+}
+
+#[cfg(test)]
+mod phrase_card_tests {
+    use super::*;
+
+    fn draft() -> PhraseDraft {
+        PhraseDraft {
+            ids: vec!["E1".into()],
+            de: "deshalb".into(),
+            en: "That's why I always keep a spare key.".into(),
+            satz: "___ habe ich immer einen Ersatzschlüssel.".into(),
+            antworten: vec!["Deshalb".into(), "Deswegen".into()],
+            falle: "Das ist warum".into(),
+            note: "Folge: „deshalb“, nicht „das ist warum“.".into(),
+        }
+    }
+
+    fn solved(fills: &[&str]) -> PhraseSolution {
+        PhraseSolution { n: 1, fills: fills.iter().map(|f| f.to_string()).collect(), natural: true }
+    }
+
+    #[test]
+    fn shape_check_catches_unusable_cards() {
+        assert_eq!(check_draft(&draft()), Ok(()));
+        let bad = |f: fn(&mut PhraseDraft)| {
+            let mut d = draft();
+            f(&mut d);
+            check_draft(&d).is_err()
+        };
+        assert!(bad(|d| d.satz = "Ich habe einen Schlüssel.".into()), "no gap");
+        assert!(bad(|d| d.satz = "___".into()), "no German context");
+        assert!(bad(|d| d.antworten = vec!["auf | den".into()]), "answer has more slots than gaps");
+        assert!(bad(|d| d.falle = "deswegen".into()), "trap is an accepted answer");
+        assert!(bad(|d| d.satz = "___ habe ich deswegen einen Schlüssel.".into()), "answer visible in the sentence");
+    }
+
+    #[test]
+    fn blind_check_confirms_only_clear_cards() {
+        let mut d = draft();
+        assert_eq!(confirm_draft(&mut d, &solved(&["Darum", "deshalb", "Genau deshalb"])), Ok(()));
+        // Other right answers are accepted later, too.
+        assert_eq!(d.antworten, ["Deshalb", "Deswegen", "Darum", "Genau deshalb"]);
+
+        let rejects = |fills: &[&str]| confirm_draft(&mut draft(), &solved(fills)).is_err();
+        assert!(rejects(&["Deshalb", "das ist warum"]), "the literal version is fine after all");
+        assert!(rejects(&["Meistens", "Zu Hause", "Oft"]), "the solver never thought of the expression");
+        assert!(rejects(&["Deshalb", "Meistens", "Zu Hause", "Oft", "Seitdem"]), "too open");
+        assert!(rejects(&[]));
+        assert!(confirm_draft(&mut draft(), &PhraseSolution { natural: false, ..solved(&["Deshalb"]) }).is_err());
+        // Extensions of the expression don't count as other solutions.
+        assert!(!rejects(&["Deshalb", "Genau deshalb", "Auch deshalb", "Schon deshalb", "Gerade deswegen"]));
+    }
 }
 
 #[cfg(test)]

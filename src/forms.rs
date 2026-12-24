@@ -55,6 +55,9 @@ pub struct Form {
     pub set: String,
     #[serde(skip_deserializing)]
     pub kind: String,
+    /// Automatic phrase card (see `phrases.rs`).
+    #[serde(skip_deserializing)]
+    pub auto: bool,
     /// Grammar topic override (empty inherits the list's topic).
     pub item: String,
 }
@@ -98,6 +101,7 @@ pub fn vocab_to_form(v: &crate::db::Vocab) -> Form {
         antworten: v.antworten.clone(),
         hinweis: v.hinweis.clone(),
         englisch: v.en.clone(),
+        auto: v.auto_at.is_some(),
         set: VOCAB_SET.into(),
         kind: "satz".into(),
         item: VOCAB_SET.into(),

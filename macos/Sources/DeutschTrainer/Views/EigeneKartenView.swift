@@ -139,14 +139,7 @@ struct EigeneKartenView: View {
                                     .foregroundStyle(card.en.isEmpty ? Theme.muted : Theme.text)
                                     .frame(width: 160, alignment: .leading)
                                 VStack(alignment: .leading, spacing: 3) {
-                                    HStack(spacing: 6) {
-                                        Text(card.de).font(.system(size: 14.5, weight: .semibold)).foregroundStyle(Theme.text)
-                                        if let status = card.status, !status.isEmpty {
-                                            Text("· \(status)")
-                                                .font(.system(size: 12, weight: .medium))
-                                                .foregroundStyle(status == "fällig" ? Theme.accent : Theme.muted)
-                                        }
-                                    }
+                                    titleLine(card)
                                     if card.satz != "___" && !card.satz.isEmpty {
                                         Text(card.satz).font(.system(size: 13.5)).foregroundStyle(Theme.muted)
                                     }
@@ -193,6 +186,17 @@ struct EigeneKartenView: View {
                 .help("Nächste Wiederholung erst in über zwei Monaten – automatisch ausgesetzt")
             }
         }
+    }
+
+    /// One flowing text, so a long phrase wraps at words instead of being squeezed by its status.
+    private func titleLine(_ card: VocabCard) -> Text {
+        func meta(_ s: String, _ color: Color) -> Text {
+            Text("  ·\u{00A0}\(s.replacingOccurrences(of: " ", with: "\u{00A0}"))").font(.system(size: 12, weight: .medium)).foregroundColor(color)
+        }
+        var line = Text(card.de).font(.system(size: 14.5, weight: .semibold)).foregroundColor(Theme.text)
+        if let status = card.status, !status.isEmpty { line = line + meta(status, status == "fällig" ? Theme.accent : Theme.muted) }
+        if card.auto_at != nil { line = line + meta("automatisch", Theme.muted) }
+        return line
     }
 
     private var newCardPanel: some View {

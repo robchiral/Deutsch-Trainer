@@ -17,6 +17,7 @@ use crate::{AppState, util};
 /// Headroom kept below a token budget for calls already in flight (prefetch runs several at once).
 const BUDGET_RESERVE: i64 = 20_000;
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(45);
+const BACKGROUND_TIMEOUT: Duration = Duration::from_secs(240);
 
 /// Start of the current daily quota window for a provider or model spec. Gemini resets at
 /// midnight Pacific (approximated as UTC−8); OpenAI, Groq and OpenRouter at midnight UTC.
@@ -303,8 +304,39 @@ pub async fn ask_timeout<T: DeserializeOwned>(st: &AppState, system: &str, user:
     ask_inner(st, system, user, temperature, timeout, false).await
 }
 
+/// Background work where quality matters more than latency (phrase cards, daily sentences): the card model, then only
+/// the chain's first model – a weak fallback would write weak cards; the caller simply tries again later.
+pub async fn ask_background<T: DeserializeOwned>(st: &AppState, system: &str, user: &str, temperature: f32) -> Result<T> {
+    let specs = background_models(&db::get_settings(&st.db())?);
+    ask_models(st, &specs, system, user, temperature, BACKGROUND_TIMEOUT, false).await
+}
+
+fn background_models(s: &Settings) -> Vec<String> {
+    let mut specs: Vec<String> = std::iter::once(&s.card_model).filter(|m| !m.is_empty()).chain(s.models.first()).cloned().collect();
+    specs.dedup();
+    specs
+}
+
+/// Whether `ask_background` has a usable model right now.
+pub fn background_ready(conn: &Connection, llm: &crate::llm::Llm, s: &Settings, now: i64) -> Result<bool> {
+    ready_with(conn, llm, &Settings { models: background_models(s), ..s.clone() }, now)
+}
+
 async fn ask_inner<T: DeserializeOwned>(
     st: &AppState,
+    system: &str,
+    user: &str,
+    temperature: f32,
+    timeout: Duration,
+    fast: bool,
+) -> Result<T> {
+    let specs = db::get_settings(&st.db())?.models;
+    ask_models(st, &specs, system, user, temperature, timeout, fast).await
+}
+
+async fn ask_models<T: DeserializeOwned>(
+    st: &AppState,
+    specs: &[String],
     system: &str,
     user: &str,
     temperature: f32,
@@ -316,8 +348,8 @@ async fn ask_inner<T: DeserializeOwned>(
         let s = db::get_settings(&db)?;
         let now = util::now();
         let mut cache = std::collections::HashMap::new();
-        let mut out = Vec::with_capacity(s.models.len());
-        for m in &s.models {
+        let mut out = Vec::with_capacity(specs.len());
+        for m in specs {
             if st.llm.available(m) && budget_ok_db(&db, &s, m, now, &mut cache)? {
                 out.push(if fast { crate::llm::fast_spec(m) } else { m.clone() });
             }

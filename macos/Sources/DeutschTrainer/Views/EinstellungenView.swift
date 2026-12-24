@@ -61,6 +61,7 @@ struct EinstellungenView: View {
     @State private var maxIntervalForm = 365
 
     @State private var modelsText = ""
+    @State private var cardModel = ""
     @State private var budgetsText = ""
     @State private var keyInputs: [String: String] = [:]
     @State private var keysToClear: Set<String> = []
@@ -541,6 +542,14 @@ struct EinstellungenView: View {
                     }
 
                     VStack(alignment: .leading, spacing: 6) {
+                        Text("Modell für automatische Karten und Drei Sätze")
+                            .font(Theme.Typography.fieldLabel)
+                            .foregroundStyle(Theme.text)
+                        TextField("", text: $cardModel)
+                            .textFieldStyle(AppTextFieldStyle())
+                    }
+
+                    VStack(alignment: .leading, spacing: 6) {
                         Text("Token-Budgets pro Tag")
                             .font(Theme.Typography.fieldLabel)
                             .foregroundStyle(Theme.text)
@@ -805,6 +814,7 @@ struct EinstellungenView: View {
         maxIntervalTopic = s.max_interval_topic
         maxIntervalForm = s.max_interval_form
         modelsText = s.models.joined(separator: "\n")
+        cardModel = s.card_model
         budgetsText = s.token_budgets.sorted(by: { $0.key < $1.key }).map { "\($0.key) = \($0.value)" }.joined(separator: "\n")
         backupsKeep = s.backups_keep
         icloudBackup = s.icloud_backup
@@ -851,6 +861,7 @@ struct EinstellungenView: View {
             new_forms_per_day: newFormsPerDay,
             levels: orderedLevels,
             models: models,
+            card_model: cardModel.trimmingCharacters(in: .whitespacesAndNewlines),
             token_budgets: budgets,
             retention_topic: retentionTopic,
             retention_form: retentionForm,

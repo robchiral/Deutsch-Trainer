@@ -9,6 +9,8 @@ struct FormRoundView: View {
     var onCountsRefresh: (() -> Void)? = nil
     var onAnswered: ((Int64, [FormItem], Int) -> Void)? = nil
     var onUndoRequest: (() -> Void)? = nil
+    /// An automatic card was thrown away; earlier steps may still show it, so they can't be undone any more.
+    var onDiscarded: (() -> Void)? = nil
 
     @State private var index: Int
     @State private var praet = ""
@@ -38,13 +40,15 @@ struct FormRoundView: View {
         onDone: @escaping () -> Void,
         onCountsRefresh: (() -> Void)? = nil,
         onAnswered: ((Int64, [FormItem], Int) -> Void)? = nil,
-        onUndoRequest: (() -> Void)? = nil
+        onUndoRequest: (() -> Void)? = nil,
+        onDiscarded: (() -> Void)? = nil
     ) {
         self.items = items
         self.onDone = onDone
         self.onCountsRefresh = onCountsRefresh
         self.onAnswered = onAnswered
         self.onUndoRequest = onUndoRequest
+        self.onDiscarded = onDiscarded
         _index = State(initialValue: min(max(0, initialIndex), max(0, items.count - 1)))
     }
 
@@ -90,7 +94,7 @@ struct FormRoundView: View {
     }
 
     private func metaLine(_ f: FormItem) -> String {
-        let area = f.set == "wortschatz" ? "Eigene Karten" : "Formen"
+        let area = f.auto == true ? "Ausdruck" : (f.set == "wortschatz" ? "Eigene Karten" : "Formen")
         let state = (f.is_new == true) ? "neu" : ((f.learning == true) ? "Lernschritt" : "Wiederholung")
         return [area, state, TextUtilities.formatDueDays(f.due_days)]
             .compactMap { $0 }
@@ -209,9 +213,17 @@ struct FormRoundView: View {
 
         return PanelCard {
             VStack(alignment: .leading, spacing: 10) {
-                Text(verdictLabel)
-                    .font(.system(size: 16.5, weight: .bold))
-                    .foregroundStyle(verdictColor)
+                HStack {
+                    Text(verdictLabel)
+                        .font(.system(size: 16.5, weight: .bold))
+                        .foregroundStyle(verdictColor)
+                    Spacer()
+                    if f.auto == true {
+                        Button("Karte verwerfen") { discard(f, attemptID: res.attempt_id) }
+                            .buttonStyle(AppGhostButtonStyle(compact: true, tint: Theme.muted))
+                            .disabled(ratingBusy)
+                    }
+                }
 
                 if !wrongFields.isEmpty && res.fields.count > 1 {
                     VStack(alignment: .leading, spacing: 6) {
@@ -454,6 +466,26 @@ struct FormRoundView: View {
         }
     }
 
+    /// Takes the answer back (it says nothing about the learner) and deletes the card for good.
+    private func discard(_ f: FormItem, attemptID: Int64) {
+        guard !ratingBusy, let id = f.id.split(separator: ":").last else { return }
+        ratingBusy = true
+        Task {
+            do {
+                let _: OKResponse = try await app.api.post("/api/forms/undo", body: ["attempt_id": attemptID])
+                let _: OKResponse = try await app.api.delete("/api/vocab/\(id)")
+                app.cachedVocab = nil
+                onDiscarded?()
+                onCountsRefresh?()
+                app.showToast("Karte verworfen")
+                goOn()
+            } catch {
+                ratingBusy = false
+                app.showToast(error.localizedDescription)
+            }
+        }
+    }
+
     private func chooseRating(_ rating: Int, attemptID: Int64) {
         guard !ratingBusy else { return }
         if rating == currentRating {
@@ -477,12 +509,15 @@ struct FormRoundView: View {
 
     private func advance(rating: Int) {
         ratingBusy = true
-        let isLast = (index + 1 >= items.count)
         let undoAction = onUndoRequest.map { undo in
             ToastAction(label: "Rückgängig (⌃Z)") { undo() }
         }
         app.showToast("Bewertet: \(AppConstants.ratingLabels[rating] ?? "")", action: undoAction)
-        if isLast {
+        goOn()
+    }
+
+    private func goOn() {
+        if index + 1 >= items.count {
             app.keyHandler = nil
             onDone()
         } else {

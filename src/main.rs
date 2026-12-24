@@ -15,6 +15,7 @@ mod level;
 mod fsrs;
 mod llm;
 mod passages;
+mod phrases;
 mod prompts;
 mod reading;
 mod stubborn;
@@ -166,7 +167,9 @@ fn default_db_path() -> String {
 async fn main() -> anyhow::Result<()> {
     let db_path = default_db_path();
     // Credentials and API keys live beside the database (excluded from git and backups).
-    let auth_path = std::path::Path::new(&db_path).with_file_name("chatgpt-auth.json");
+    // `CHATGPT_AUTH` lets a test server on a database copy use the real login in place (never copy the file).
+    let auth_path = std::env::var_os("CHATGPT_AUTH")
+        .map_or_else(|| std::path::Path::new(&db_path).with_file_name("chatgpt-auth.json"), std::path::PathBuf::from);
     let keys_path = std::path::Path::new(&db_path).with_file_name("api-keys.json");
     let chatgpt = Arc::new(chatgpt::ChatGpt::load(auth_path)?);
     let keys = llm::Keys::load(&keys_path)?;
@@ -244,6 +247,7 @@ async fn main() -> anyhow::Result<()> {
     );
     tokio::spawn(api::auto_fit(state.clone()));
     error_practice::maybe_spawn_curate(state.clone());
+    passages::maybe_prepare_daily(&state);
     let shutdown = Arc::new(Notify::new());
     // When launched by the Mac app, exit if the parent dies (reparented to launchd).
     #[cfg(unix)]
@@ -332,7 +336,7 @@ mod smoke {
             "/api/forms/next?n=5".into(), "/api/forms/next?n=5&mode=ahead".into(), "/api/forms/overview".into(),
             "/api/errors/history".into(), "/api/error-practice/overview".into(), "/api/stubborn".into(),
             "/api/error-practice/next".into(), "/api/error-practice/next?extra=true".into(), "/api/error-practice/next?extra=1".into(),
-            "/api/write".into(), "/api/write/sentences".into(), "/api/vocab".into(), "/api/passages".into(), "/api/chatgpt".into(),
+            "/api/write".into(), "/api/write/sentences".into(), "/api/vocab".into(), "/api/passages".into(), "/api/daily".into(), "/api/chatgpt".into(),
             "/api/talk".into(), "/api/talk/scenarios".into(), "/api/level".into(), "/api/read".into(), "/api/backups".into(),
         ];
         for path in &pages {

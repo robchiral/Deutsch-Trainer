@@ -306,7 +306,44 @@ private struct PassageWorkView: View {
         }
     }
 
+    private func isDaily(_ p: PassageDetailResponse) -> Bool { p.daily == true }
+
+    private func leave(_ p: PassageDetailResponse) {
+        app.navigate(to: isDaily(p) ? .start : .translate())
+    }
+
+    @ViewBuilder
     private func doneScreen(_ p: PassageDetailResponse) -> some View {
+        if isDaily(p) {
+            VStack(alignment: .leading, spacing: 16) {
+                PageHeader(p.title, subtitle: "fertig").onBack { leave(p) }
+                PanelCard {
+                    ForEach(p.chunks) { chunk in
+                        if chunk.id != p.chunks.first?.id { Divider().overlay(Theme.border) }
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(chunk.english)
+                                .font(.custom("Iowan Old Style", size: 15.5))
+                                .foregroundStyle(.secondary)
+                            HStack(alignment: .top, spacing: 6) {
+                                Text(chunk.german)
+                                    .font(.custom("Iowan Old Style", size: 18))
+                                    .textSelection(.enabled)
+                                SpeakButton(text: chunk.german)
+                            }
+                        }
+                        .padding(.vertical, 4)
+                    }
+                    Button("Fertig") { leave(p) }
+                        .buttonStyle(AppPrimaryButtonStyle())
+                        .padding(.top, 6)
+                }
+            }
+        } else {
+            textDoneScreen(p)
+        }
+    }
+
+    private func textDoneScreen(_ p: PassageDetailResponse) -> some View {
         let fullGerman = p.chunks.map(\.german).joined(separator: " ")
         return VStack(alignment: .leading, spacing: 16) {
             PageHeader("Rückübersetzung", subtitle: "\(p.title) · fertig")
@@ -334,20 +371,20 @@ private struct PassageWorkView: View {
 
     private func chunkScreen(_ p: PassageDetailResponse, idx: Int, width: CGFloat) -> some View {
         let chunk = p.chunks[idx]
-        let context = Array(p.chunks[max(0, idx - 2)..<idx])
+        let context = isDaily(p) ? [] : Array(p.chunks[max(0, idx - 2)..<idx])
         let canSkip = nextUndoneIndex(in: p, from: idx) != nil
         let upcoming = p.chunks.enumerated().first(where: { $0.offset > idx && $0.element.done_at == nil })?.element
         let locked = grading || result != nil
 
         return VStack(alignment: .leading, spacing: 16) {
-            PageHeader("Rückübersetzung", subtitle: p.title) {
+            PageHeader(isDaily(p) ? p.title : "Rückübersetzung", subtitle: isDaily(p) ? "" : p.title) {
                 HStack(spacing: 4) {
-                    Text("Abschnitt").foregroundStyle(.secondary)
+                    Text(isDaily(p) ? "Satz" : "Abschnitt").foregroundStyle(.secondary)
                     Text("\(idx + 1) / \(p.chunks.count)").fontWeight(.semibold).monospacedDigit()
                 }
                 .font(.system(size: 14))
             }
-            .onBack { app.navigate(to: .translate()) }
+            .onBack { leave(p) }
 
             PanelCard {
                 if !context.isEmpty {
@@ -491,7 +528,8 @@ private struct PassageWorkView: View {
                     corrected: fb.corrected ?? submittedAnswer,
                     errors: fb.errors ?? [],
                     meaningOK: fb.meaning_ok,
-                    meaningNote: fb.meaning_note
+                    meaningNote: fb.meaning_note,
+                    phrasesFirst: true
                 )
 
                 SectionLabel("Original")

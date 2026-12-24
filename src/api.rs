@@ -59,6 +59,7 @@ pub fn router(state: Shared) -> Router {
         .route("/api/passages", get(passages::list).post(passages::create))
         .route("/api/passages/generate", post(passages::generate))
         .route("/api/passages/{id}", get(passages::get).delete(passages::delete))
+        .route("/api/daily", get(passages::daily))
         .route("/api/passages/{id}/reset", post(passages::reset))
         .route("/api/chunks/{id}/answer", post(passages::answer))
         .route("/api/bank/answer", post(bank_api::answer))
@@ -181,8 +182,9 @@ async fn stats(State(st): State<Shared>) -> ApiResult {
     let forecast_start = forecast_days[0];
     let forecast_end = forecast_days[14];
 
-    let (settings, cards, personal_ids, form_cards, streak_dates, attempts_14d, ms_today, bank_rows, error_practice_open, stubborn_open, open_passage) = {
+    let (settings, cards, personal_ids, form_cards, streak_dates, attempts_14d, ms_today, bank_rows, error_practice_open, stubborn_open, open_passage, daily) = {
         let db = st.db();
+        crate::phrases::release_due(&db, now)?;
         let settings = db::get_settings(&db)?;
         let cards = db::all_cards(&db)?;
         let personal_ids = db::vocab_active_ids(&db)?;
@@ -203,7 +205,8 @@ async fn stats(State(st): State<Shared>) -> ApiResult {
         let error_practice_open = crate::error_practice::count_open_all(&db, now)?;
         let stubborn_open = crate::stubborn::count_open(&st, &db, now)?;
         let open_passage = db::open_passage(&db)?;
-        (settings, cards, personal_ids, form_cards, streak_dates, attempts_14d, ms_today, bank_rows, error_practice_open, stubborn_open, open_passage)
+        let daily = passages::daily_state(&db, now)?;
+        (settings, cards, personal_ids, form_cards, streak_dates, attempts_14d, ms_today, bank_rows, error_practice_open, stubborn_open, open_passage, daily)
     };
 
     let queue = drill::build_queue(&cards, &st.cur, &settings, now, &|id| st.bank.count(id) > 0);
@@ -337,6 +340,7 @@ async fn stats(State(st): State<Shared>) -> ApiResult {
         "error_practice_open": error_practice_open,
         "stubborn_open": stubborn_open,
         "open_passage": open_passage,
+        "daily": daily,
         "today": { "total": today_total, "correct": today_correct, "streak": streak, "minutes": minutes_today },
         "bank": { "exercises": st.bank.exercises.len(), "seen": seen.len(), "solved": seen.iter().filter(|(_, ok, _)| *ok).count(),
                   "last_right": last_right, "last_wrong": seen.len() - last_right },
@@ -694,6 +698,7 @@ async fn badges(State(st): State<Shared>) -> ApiResult {
     let now = util::now();
     let (settings, cards, personal_ids, form_cards) = {
         let db = st.db();
+        crate::phrases::release_due(&db, now)?;
         (db::get_settings(&db)?, db::all_cards(&db)?, db::vocab_active_ids(&db)?, db::form_cards(&db)?)
     };
     let topics = drill::build_queue(&cards, &st.cur, &settings, now, &|id| st.bank.count(id) > 0).counts(now);
@@ -797,6 +802,7 @@ async fn put_settings(State(st): State<Shared>, Json(req): Json<SettingsPut>) ->
     if s.models.is_empty() {
         return Err(bad_request("Bitte mindestens ein Modell angeben"));
     }
+    s.card_model = s.card_model.trim().to_string();
     s.token_budgets = s.token_budgets.into_iter().map(|(k, v)| (k.trim().to_string(), v)).filter(|(k, _)| !k.is_empty()).collect();
     s.new_per_day = s.new_per_day.min(50);
     s.new_forms_per_day = s.new_forms_per_day.min(100);
