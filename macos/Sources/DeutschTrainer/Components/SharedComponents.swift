@@ -2012,6 +2012,7 @@ struct NativeTextEditor: NSViewRepresentable {
             let selected = tv.selectedRange()
             let wasAtEnd = selected.location == oldLen && selected.length == 0
             tv.string = text
+            coord.clearUndo()
             let len = (text as NSString).length
             let safeLoc = wasAtEnd ? len : min(selected.location, len)
             tv.setSelectedRange(NSRange(location: safeLoc, length: 0))
@@ -2022,6 +2023,7 @@ struct NativeTextEditor: NSViewRepresentable {
         tv.isSelectable = true
         tv.alphaValue = isDisabled ? 0.68 : 1.0
         if isDisabled {
+            coord.clearUndo()
             coord.resetGeneration &+= 1
             if tv.window?.firstResponder === tv {
                 DispatchQueue.main.async {
@@ -2107,10 +2109,21 @@ struct NativeTextEditor: NSViewRepresentable {
         var lastMeasuredMinHeight: CGFloat = -1
         var lastMeasuredText: String = ""
         var lastMeasuredHeight: CGFloat = 0
+        /// Typing undo of this editor alone. In the window's shared manager the steps outlive the editor,
+        /// and the next ⌘Z crashes on the freed text view.
+        private let undoManager = UndoManager()
 
         init(_ parent: NativeTextEditor) {
             self.parent = parent
             self.lastInsertID = parent.insertRequest?.id
+        }
+
+        func undoManager(for view: NSTextView) -> UndoManager? { undoManager }
+
+        /// The recorded steps point at ranges of the old text, so they must go whenever the text is replaced.
+        func clearUndo() {
+            textView?.breakUndoCoalescing()
+            undoManager.removeAllActions()
         }
 
         func textDidChange(_ notification: Notification) {
