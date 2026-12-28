@@ -96,13 +96,13 @@
     {"id": "faehig", "stichwort": "fähig", "satz": "Wenn er wütend ist, ist er ___ ___ (alles) fähig.", "antworten": ["zu | allem"], "hinweis": "fähig zu + Dat", "item": "adjektive-praeposition"},
     {"id": "sich-verabschieden", "stichwort": "sich verabschieden", "satz": "Ich muss mich noch ___ ___ (meine) Kollegin verabschieden.", "antworten": ["von | meiner"], "hinweis": "sich verabschieden von + Dat"},
     {"id": "halten-meinung", "stichwort": "halten (Meinung)", "satz": "Was hältst du eigentlich ___ ___ (seine) Freundin?", "antworten": ["von | seiner"], "hinweis": "halten von + Dat"},
-    {"id": "handeln-es-handelt-sich", "stichwort": "handeln (es handelt sich)", "satz": "Bei dem Anrufer handelte es sich ___ ___ (ein) Betrüger.", "antworten": ["um | einen"], "hinweis": "handeln um + Akk"},
-    {"id": "gehen-es-geht", "stichwort": "gehen (es geht)", "satz": "In dem Roman geht es ___ ___ (ein) Arzt in Afrika.", "antworten": ["um | einen"], "hinweis": "gehen um + Akk"},
+    {"id": "handeln-es-handelt-sich", "stichwort": "handeln (es handelt sich)", "satz": "Bei diesem Anrufer handelte es sich ___ ___ (ein) Betrüger.", "antworten": ["um | einen"], "hinweis": "handeln um + Akk"},
+    {"id": "gehen-es-geht", "stichwort": "gehen (es geht)", "satz": "In diesem Roman geht es ___ ___ (ein) Arzt in Afrika.", "antworten": ["um | einen"], "hinweis": "gehen um + Akk"},
     {"id": "sich-streiten", "stichwort": "sich streiten", "satz": "Die beiden streiten sich ständig ___ ___ (der) Fensterplatz.", "antworten": ["um | den"], "hinweis": "sich streiten um + Akk"},
     {"id": "beneiden", "stichwort": "beneiden", "satz": "Alle beneiden sie ___ ___ (ihr) Garten.", "antworten": ["um | ihren"], "hinweis": "beneiden um + Akk"},
     {"id": "sorgen", "stichwort": "sorgen", "satz": "Wer sorgt am Samstag ___ ___ (der) Nachtisch?", "antworten": ["für | den"], "hinweis": "sorgen für + Akk"},
     {"id": "danken", "stichwort": "danken", "satz": "Wir danken allen ___ ___ (ihr) Einsatz.", "antworten": ["für | ihren"], "hinweis": "danken für + Akk"},
-    {"id": "gelten", "stichwort": "gelten", "satz": "Er gilt ___ ___ (einer) der besten Chirurgen des Landes.", "antworten": ["als | einer"], "hinweis": "gelten als + Nom (gleicher Kasus wie das Subjekt)"},
+    {"id": "gelten", "stichwort": "gelten", "satz": "Er gilt ___ ___ (ein) Experte auf diesem Gebiet.", "antworten": ["als | ein"], "hinweis": "gelten als + Nom (gleicher Kasus wie das Subjekt)"},
     {"id": "die-reaktion", "stichwort": "die Reaktion", "satz": "Die Reaktion ___ ___ (sein) Rücktritt war gemischt.", "antworten": ["auf | seinen"], "hinweis": "die Reaktion auf + Akk", "item": "nomen-praeposition"},
     {"id": "sich-verlieben", "stichwort": "sich verlieben", "satz": "Sie hat sich im Urlaub ___ ___ (ein) Surflehrer verliebt.", "antworten": ["in | einen"], "hinweis": "sich verlieben in + Akk"},
     {"id": "einladen", "stichwort": "einladen", "satz": "Wir möchten Sie herzlich ___ ___ (unser) Sommerfest einladen.", "antworten": ["zu | unserem", "auf | unser"], "hinweis": "einladen zu + Dat (zu Festen auch: auf + Akk)"},
@@ -184,6 +184,7 @@
     {"id": "die-nachfrage", "stichwort": "die Nachfrage", "satz": "Die Nachfrage ___ ___ (dieses) Modell ist enorm.", "antworten": ["nach | diesem"], "hinweis": "die Nachfrage nach + Dat", "item": "nomen-praeposition"},
     {"id": "die-ursache", "stichwort": "die Ursache", "satz": "Die Ursache ___ ___ (der) Brand ist noch unbekannt.", "antworten": ["für | den"], "hinweis": "die Ursache für + Akk", "item": "nomen-praeposition"},
     {"id": "das-recht", "stichwort": "das Recht", "satz": "Jeder Angeklagte hat das Recht ___ ___ (ein) Anwalt.", "antworten": ["auf | einen"], "hinweis": "das Recht auf + Akk", "item": "nomen-praeposition"},
-    {"id": "der-respekt", "stichwort": "der Respekt", "satz": "Er hat großen Respekt ___ ___ (sein) Gegner.", "antworten": ["vor | seinem"], "hinweis": "der Respekt vor + Dat", "item": "nomen-praeposition"}
+    {"id": "der-respekt", "stichwort": "der Respekt", "satz": "Er hat großen Respekt ___ ___ (sein) Gegner.", "antworten": ["vor | seinem"], "hinweis": "der Respekt vor + Dat", "item": "nomen-praeposition"},
+    {"id": "leiden-an", "stichwort": "leiden (Krankheit)", "satz": "Er leidet seit seiner Kindheit ___ ___ (eine) Allergie.", "antworten": ["an | einer"], "hinweis": "leiden an + Dat (Krankheit; bei äußerer Belastung: unter + Dat)"}
   ]
 }

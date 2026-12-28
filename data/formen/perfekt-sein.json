@@ -22,6 +22,18 @@
     {"id": "anfangen", "stichwort": "anfangen", "satz": "Der Film ___ schon angefangen.", "antworten": ["hat"], "hinweis": "anfangen → haben (nicht: ist angefangen)"},
     {"id": "beginnen", "stichwort": "beginnen", "satz": "Der Kurs ___ gestern begonnen.", "antworten": ["hat"], "hinweis": "beginnen → haben"},
     {"id": "aufhoeren", "stichwort": "aufhören", "satz": "Es ___ endlich aufgehört zu regnen.", "antworten": ["hat"], "hinweis": "aufhören → haben"},
-    {"id": "abnehmen", "stichwort": "abnehmen", "satz": "Ich ___ im Urlaub drei Kilo abgenommen.", "antworten": ["habe"], "hinweis": "abnehmen → haben"}
+    {"id": "abnehmen", "stichwort": "abnehmen", "satz": "Ich ___ im Urlaub drei Kilo abgenommen.", "antworten": ["habe"], "hinweis": "abnehmen → haben"},
+    {"id": "gelingen", "stichwort": "gelingen", "satz": "Der erste Versuch ___ uns überraschend gut gelungen.", "antworten": ["ist"], "hinweis": "gelingen → sein"},
+    {"id": "misslingen", "stichwort": "misslingen", "satz": "Leider ___ der neue Hefeteig diesmal völlig misslungen.", "antworten": ["ist"], "hinweis": "misslingen → sein"},
+    {"id": "geschehen", "stichwort": "geschehen", "satz": "Niemand weiß genau, wie das damals geschehen ___.", "antworten": ["ist"], "hinweis": "geschehen → sein"},
+    {"id": "bleiben", "stichwort": "bleiben", "satz": "Wegen des starken Schneefalls ___ wir noch zwei Tage länger auf der Hütte geblieben.", "antworten": ["sind"], "hinweis": "bleiben → sein"},
+    {"id": "einschlafen", "stichwort": "einschlafen", "satz": "Vor Erschöpfung ___ mein Sohn schon auf der Rückbank eingeschlafen.", "antworten": ["ist"], "hinweis": "Zustandsveränderung → sein"},
+    {"id": "wachsen", "stichwort": "wachsen", "satz": "Unsere Zwillinge ___ im vergangenen Sommer fast zehn Zentimeter gewachsen.", "antworten": ["sind"], "hinweis": "Zustandsveränderung → sein"},
+    {"id": "verschwinden", "stichwort": "verschwinden", "satz": "Nach dem kurzen Gewitter ___ die dunklen Wolken rasch wieder verschwunden.", "antworten": ["sind"], "hinweis": "Zustandsveränderung → sein"},
+    {"id": "entstehen", "stichwort": "entstehen", "satz": "Aus einer kleinen Idee ___ innerhalb weniger Jahre ein erfolgreiches Unternehmen entstanden.", "antworten": ["ist"], "hinweis": "entstehen (Zustandsveränderung) → sein"},
+    {"id": "stattfinden", "stichwort": "stattfinden", "satz": "Die feierliche Eröffnung ___ trotz des Windes im Schlosshof stattgefunden.", "antworten": ["hat"], "hinweis": "stattfinden → haben"},
+    {"id": "dauern", "stichwort": "dauern", "satz": "Die Reparatur der Heizungsanlage ___ zum Glück nur zwei Stunden gedauert.", "antworten": ["hat"], "hinweis": "dauern → haben"},
+    {"id": "klappen", "stichwort": "klappen", "satz": "Unsere spontane Verabredung ___ am Samstag wunderbar geklappt.", "antworten": ["hat"], "hinweis": "klappen → haben (anders als gelingen)"},
+    {"id": "fliegen-transitiv", "stichwort": "fliegen (Maschine steuern)", "satz": "Die Kapitänin ___ das große Passagierflugzeug sicher nach Tokio geflogen.", "antworten": ["hat"], "hinweis": "fliegen mit Akkusativobjekt → haben"}
   ]
 }

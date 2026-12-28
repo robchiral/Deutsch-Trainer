@@ -20,6 +20,14 @@
     {"id": "bewusst", "stichwort": "sich bewusst sein", "satz": "Er ist sich ___ (das Risiko) völlig bewusst.", "antworten": ["des Risikos"], "hinweis": "sich einer Sache bewusst sein (+ Genitiv)"},
     {"id": "sicher", "stichwort": "sich sicher sein", "satz": "Nach dem Gespräch war sie sich ___ (ihr Erfolg) sicher.", "antworten": ["ihres Erfolgs", "ihres Erfolges"], "hinweis": "sich einer Sache sicher sein (+ Genitiv)"},
     {"id": "schuldig", "stichwort": "sich schuldig machen", "satz": "Er hat sich ___ (ein Verstoß) gegen die Regeln schuldig gemacht.", "antworten": ["eines Verstoßes"], "hinweis": "sich einer Sache schuldig machen (+ Genitiv)"},
-    {"id": "wuerdig", "stichwort": "würdig sein", "satz": "Er erwies sich ___ (das Vertrauen) als würdig.", "antworten": ["des Vertrauens"], "hinweis": "einer Sache würdig sein (+ Genitiv)"}
+    {"id": "wuerdig", "stichwort": "würdig sein", "satz": "Er erwies sich ___ (das Vertrauen) als würdig.", "antworten": ["des Vertrauens"], "hinweis": "einer Sache würdig sein (+ Genitiv)"},
+    {"id": "sich-entsinnen", "stichwort": "sich entsinnen", "satz": "Nach so vielen Jahren entsann er sich kaum noch ___ (der genaue Wortlaut).", "antworten": ["des genauen Wortlauts", "des genauen Wortlautes"], "hinweis": "sich einer Sache entsinnen (+ Genitiv)"},
+    {"id": "bezichtigen", "stichwort": "bezichtigen", "satz": "Die Opposition bezichtigte den Minister ___ (eine Lüge).", "antworten": ["einer Lüge"], "hinweis": "jemanden einer Sache bezichtigen (+ Genitiv)"},
+    {"id": "berauben", "stichwort": "berauben", "satz": "Das plötzliche Unwetter beraubte die Bauern ___ (ihre gesamte Ernte).", "antworten": ["ihrer gesamten Ernte"], "hinweis": "jemanden einer Sache berauben (+ Genitiv)"},
+    {"id": "entheben", "stichwort": "entheben", "satz": "Nach dem Skandal wurde der Direktor ___ (sein Amt) enthoben.", "antworten": ["seines Amtes", "seines Amts"], "hinweis": "jemanden eines Amtes entheben (+ Genitiv)"},
+    {"id": "sich-schaemen-gen", "stichwort": "sich schämen (Genitiv)", "satz": "Am nächsten Morgen schämte er sich ___ (sein heftiger Ausbruch).", "antworten": ["seines heftigen Ausbruchs", "seines heftigen Ausbruches"], "hinweis": "sich einer Sache schämen (+ Genitiv, gehoben)"},
+    {"id": "maechtig", "stichwort": "mächtig sein", "satz": "Die Dolmetscherin ist ___ (die deutsche Sprache) vollkommen mächtig.", "antworten": ["der deutschen Sprache"], "hinweis": "einer Sache mächtig sein (+ Genitiv)"},
+    {"id": "ueberdruessig", "stichwort": "überdrüssig sein", "satz": "Nach endlosen Debatten waren alle ___ (der ständige Streit) überdrüssig.", "antworten": ["des ständigen Streits", "des ständigen Streites"], "hinweis": "einer Sache überdrüssig sein (+ Genitiv)"},
+    {"id": "gewiss", "stichwort": "sich gewiss sein", "satz": "Nach dem klaren Votum war sich die Vorsitzende ___ (die Unterstützung) gewiss.", "antworten": ["der Unterstützung"], "hinweis": "sich einer Sache gewiss sein (+ Genitiv)"}
   ]
 }

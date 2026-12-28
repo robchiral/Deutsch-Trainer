@@ -18,6 +18,16 @@
     {"id": "treu", "stichwort": "treu", "satz": "Viele Stammkunden bleiben ___ (ihr Bäcker) jahrelang treu.", "antworten": ["ihrem Bäcker"], "hinweis": "treu sein/bleiben + Dativ"},
     {"id": "ueberlegen", "stichwort": "überlegen", "satz": "Die Gäste waren ___ (unsere Mannschaft) technisch klar überlegen.", "antworten": ["unserer Mannschaft"], "hinweis": "überlegen sein + Dativ"},
     {"id": "klar", "stichwort": "klar", "satz": "Erst nach dem Gespräch wurde ___ (sie, Sg.) das Ausmaß des Problems klar.", "antworten": ["ihr"], "hinweis": "klar sein/werden + Dativ"},
-    {"id": "wichtig", "stichwort": "wichtig", "satz": "Pünktlichkeit ist ___ (mein Chef) besonders wichtig.", "antworten": ["meinem Chef"], "hinweis": "wichtig sein + Dativ"}
+    {"id": "wichtig", "stichwort": "wichtig", "satz": "Pünktlichkeit ist ___ (mein Chef) besonders wichtig.", "antworten": ["meinem Chef"], "hinweis": "wichtig sein + Dativ"},
+    {"id": "angenehm", "stichwort": "angenehm", "satz": "Der ruhige Ton des neuen Chefs ist ___ (ich) sehr angenehm.", "antworten": ["mir"], "hinweis": "angenehm sein + Dativ"},
+    {"id": "bewusst", "stichwort": "bewusst", "satz": "Es ist ___ (wir) völlig bewusst, dass dieser Schritt Mut erfordert.", "antworten": ["uns"], "hinweis": "bewusst sein + Dativ"},
+    {"id": "gleichgueltig", "stichwort": "gleichgültig", "satz": "Sein Urteil ist ___ (er) inzwischen völlig gleichgültig.", "antworten": ["ihm"], "hinweis": "gleichgültig sein + Dativ"},
+    {"id": "laestig", "stichwort": "lästig", "satz": "Die ständigen Werbeanrufe sind ___ (meine Mutter) furchtbar lästig.", "antworten": ["meiner Mutter"], "hinweis": "lästig sein + Dativ"},
+    {"id": "nahe", "stichwort": "nahe", "satz": "Die alte Heimatstadt ist ___ (sie, Sg.) bis heute sehr nahe geblieben.", "antworten": ["ihr"], "hinweis": "nahe sein/bleiben + Dativ"},
+    {"id": "nuetzlich", "stichwort": "nützlich", "satz": "Deine Tipps zur Bewerbung waren ___ (ich) ausgesprochen nützlich.", "antworten": ["mir"], "hinweis": "nützlich sein + Dativ"},
+    {"id": "schaedlich", "stichwort": "schädlich", "satz": "Zu wenig Schlaf ist ___ (die Gesundheit) auf Dauer sehr schädlich.", "antworten": ["der Gesundheit"], "hinweis": "schädlich sein + Dativ"},
+    {"id": "schuldig", "stichwort": "schuldig", "satz": "Nach dem Konzert war ich ___ (mein Bruder) noch dreißig Euro schuldig.", "antworten": ["meinem Bruder"], "hinweis": "jemandem etwas schuldig sein + Dativ"},
+    {"id": "unheimlich", "stichwort": "unheimlich", "satz": "Das verlassene Haus am Waldrand war ___ (das Kind) ein bisschen unheimlich.", "antworten": ["dem Kind", "dem Kinde"], "hinweis": "unheimlich sein + Dativ"},
+    {"id": "vertraut", "stichwort": "vertraut", "satz": "Nach fünf Jahren in Köln ist ___ (er) jedes Viertel der Stadt vertraut.", "antworten": ["ihm"], "hinweis": "vertraut sein + Dativ"}
   ]
 }

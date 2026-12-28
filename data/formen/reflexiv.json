@@ -15,6 +15,17 @@
     {"id": "sich-beeilen", "stichwort": "sich beeilen", "satz": "Ich muss ___ beeilen, sonst komme ich zu spät.", "antworten": ["mich"], "hinweis": "sich (Akk.) beeilen"},
     {"id": "sich-etwas-ueberlegen", "stichwort": "sich etwas überlegen", "satz": "Ich muss ___ das noch einmal überlegen.", "antworten": ["mir"], "hinweis": "sich (Dat.) etwas überlegen"},
     {"id": "sich-sorgen-machen", "stichwort": "sich Sorgen machen", "satz": "Du musst ___ keine Sorgen machen.", "antworten": ["dir"], "hinweis": "sich (Dat.) Sorgen machen"},
-    {"id": "sich-irren", "stichwort": "sich irren", "satz": "Ich glaube, du irrst ___.", "antworten": ["dich"], "hinweis": "sich (Akk.) irren"}
+    {"id": "sich-irren", "stichwort": "sich irren", "satz": "Ich glaube, du irrst ___.", "antworten": ["dich"], "hinweis": "sich (Akk.) irren"},
+    {"id": "sich-etwas-vornehmen", "stichwort": "sich etwas vornehmen", "satz": "Für dieses Jahr habe ich ___ fest vorgenommen, öfter schwimmen zu gehen.", "antworten": ["mir"], "hinweis": "sich (Dat.) etwas vornehmen"},
+    {"id": "sich-etwas-ausdenken", "stichwort": "sich etwas ausdenken", "satz": "Für die Abschlussfeier musst du ___ noch ein kurzes Spiel ausdenken.", "antworten": ["dir"], "hinweis": "sich (Dat.) etwas ausdenken"},
+    {"id": "sich-etwas-einbilden", "stichwort": "sich etwas einbilden", "satz": "Ich bilde ___ das nicht ein – das Geräusch kam wirklich aus dem Keller!", "antworten": ["mir"], "hinweis": "sich (Dat.) etwas einbilden"},
+    {"id": "sich-muehe-geben", "stichwort": "sich Mühe geben", "satz": "Du hast ___ bei dieser Präsentation wirklich viel Mühe gegeben.", "antworten": ["dir"], "hinweis": "sich (Dat.) Mühe geben"},
+    {"id": "sich-zeit-nehmen", "stichwort": "sich Zeit nehmen", "satz": "Am Sonntag nehme ich ___ endlich Zeit für das dicke Buch.", "antworten": ["mir"], "hinweis": "sich (Dat.) Zeit nehmen"},
+    {"id": "sich-etwas-angewoehnen", "stichwort": "sich etwas angewöhnen", "satz": "Seit Januar habe ich ___ angewöhnt, abends das Handy wegzulegen.", "antworten": ["mir"], "hinweis": "sich (Dat.) etwas angewöhnen"},
+    {"id": "sich-etwas-abgewoehnen", "stichwort": "sich etwas abgewöhnen", "satz": "Das ständige Nägelkauen habe ich ___ schon als Kind abgewöhnt.", "antworten": ["mir"], "hinweis": "sich (Dat.) etwas abgewöhnen"},
+    {"id": "sich-etwas-gefallen-lassen", "stichwort": "sich etwas gefallen lassen", "satz": "So einen unhöflichen Ton solltest du ___ nicht gefallen lassen.", "antworten": ["dir"], "hinweis": "sich (Dat.) etwas gefallen lassen"},
+    {"id": "sich-ausruhen", "stichwort": "sich ausruhen", "satz": "Nach der langen Wanderung muss ich ___ erst einmal eine Stunde ausruhen.", "antworten": ["mich"], "hinweis": "sich (Akk.) ausruhen"},
+    {"id": "sich-verspaeten", "stichwort": "sich verspäten", "satz": "Entschuldige, ich habe ___ wegen des Staus leider um zwanzig Minuten verspätet.", "antworten": ["mich"], "hinweis": "sich (Akk.) verspäten"},
+    {"id": "sich-schaemen", "stichwort": "sich schämen", "satz": "Du brauchst ___ wegen des kleinen Missgeschicks wirklich nicht zu schämen.", "antworten": ["dich"], "hinweis": "sich (Akk.) schämen"}
   ]
 }

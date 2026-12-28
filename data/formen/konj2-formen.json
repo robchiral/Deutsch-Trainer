@@ -20,10 +20,20 @@
     {"id": "nehmen", "stichwort": "nehmen", "satz": "Wenn es nicht so teuer wäre, ___ (nehmen) ich lieber den Zug.", "antworten": ["nähme"], "hinweis": "nehmen → nähme"},
     {"id": "brauchen", "stichwort": "brauchen", "satz": "Wenn wir ein Auto hätten, ___ (brauchen) wir nur zehn Minuten.", "antworten": ["bräuchten", "brauchten"], "hinweis": "brauchen → bräuchte/brauchte"},
     {"id": "muessen", "stichwort": "müssen", "satz": "Wenn der Bus pünktlich wäre, ___ (müssen) wir nicht so früh los.", "antworten": ["müssten"], "hinweis": "müssen → müsste"},
-    {"id": "duerfen", "stichwort": "dürfen", "satz": "Wenn ich nur ___ (dürfen)! Aber meine Eltern erlauben es nicht.", "antworten": ["dürfte"], "hinweis": "dürfen → dürfte (höfliche Bitte)"},
+    {"id": "duerfen", "stichwort": "dürfen", "satz": "Wenn ich nur ___ (dürfen)! Aber meine Eltern erlauben es nicht.", "antworten": ["dürfte"], "hinweis": "dürfen → dürfte"},
     {"id": "bringen", "stichwort": "bringen", "satz": "Selbst wenn wir uns streiten würden, ___ (bringen) uns das nicht weiter.", "antworten": ["brächte"], "hinweis": "bringen → brächte"},
     {"id": "denken", "stichwort": "denken", "satz": "An deiner Stelle ___ (denken) ich noch einmal gründlich darüber nach.", "antworten": ["dächte"], "hinweis": "denken → dächte"},
     {"id": "bekommen", "stichwort": "bekommen", "satz": "Mit besseren Noten ___ (bekommen) er sofort ein Stipendium.", "antworten": ["bekäme"], "hinweis": "bekommen → bekäme"},
-    {"id": "fahren", "stichwort": "fahren", "satz": "Wenn die Bahn streiken würde, ___ (fahren) ich mit dem Rad zur Arbeit.", "antworten": ["führe"], "hinweis": "fahren → führe"}
+    {"id": "fahren", "stichwort": "fahren", "satz": "Wenn die Bahn streiken würde, ___ (fahren) ich mit dem Rad zur Arbeit.", "antworten": ["führe"], "hinweis": "fahren → führe"},
+    {"id": "sprechen", "stichwort": "sprechen", "satz": "Wenn sie langsamer ___ (sprechen), könnten alle im Saal sie verstehen.", "antworten": ["spräche"], "hinweis": "sprechen → spräche"},
+    {"id": "ziehen", "stichwort": "ziehen", "satz": "An seiner Stelle ___ (ziehen) ich sofort in die ruhigere Seitenstraße.", "antworten": ["zöge"], "hinweis": "ziehen → zöge"},
+    {"id": "bieten", "stichwort": "bieten", "satz": "Ein solcher Auftrag ___ (bieten) dem kleinen Betrieb eine einmalige Chance.", "antworten": ["böte"], "hinweis": "bieten → böte"},
+    {"id": "treffen", "stichwort": "treffen", "satz": "Wenn ich ihn zufällig in der Stadt ___ (treffen), würde ich ihn glatt einladen.", "antworten": ["träfe"], "hinweis": "treffen → träfe"},
+    {"id": "sitzen", "stichwort": "sitzen", "satz": "Bei diesem schönen Wetter ___ (sitzen) ich viel lieber draußen auf dem Balkon.", "antworten": ["säße"], "hinweis": "sitzen → säße"},
+    {"id": "fallen", "stichwort": "fallen", "satz": "Wenn der Termin auf einen Freitag ___ (fallen), könnten mehr Mitglieder teilnehmen.", "antworten": ["fiele"], "hinweis": "fallen → fiele"},
+    {"id": "tragen", "stichwort": "tragen", "satz": "Wer ___ (tragen) im Ernstfall die Verantwortung für die Folgekosten?", "antworten": ["trüge"], "hinweis": "tragen → trüge"},
+    {"id": "verlieren", "stichwort": "verlieren", "satz": "Ohne diese Unterstützung ___ (verlieren) der Verein seine wichtigste Einnahmequelle.", "antworten": ["verlöre"], "hinweis": "verlieren → verlöre"},
+    {"id": "geschehen", "stichwort": "geschehen", "satz": "Was ___ (geschehen) wohl, wenn alle Ampeln gleichzeitig ausfielen?", "antworten": ["geschähe"], "hinweis": "geschehen → geschähe"},
+    {"id": "gelten", "stichwort": "gelten", "satz": "Diese Ausnahme ___ (gelten) selbstverständlich nur für besonders dringende Fälle.", "antworten": ["gälte", "gölte"], "hinweis": "gelten → gälte/gölte"}
   ]
 }
