@@ -9,7 +9,7 @@ use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::prompts::{self, PhraseDraft, PhraseDrafts, PhraseSolutions};
-use crate::{Shared, ai, db, forms, text, util};
+use crate::{Shared, ai, db, forms, fsrs, text, util};
 
 /// Mistakes older than this are not turned into cards any more.
 const WINDOW_SECS: i64 = 30 * 86_400;
@@ -17,6 +17,10 @@ const WINDOW_SECS: i64 = 30 * 86_400;
 const PER_DAY: usize = 3;
 /// New cards are only written while fewer than this many wait, so they stay close to the latest mistakes.
 const MAX_WAITING: usize = 2 * PER_DAY;
+/// Against an ever-growing pile: while this many automatic cards are still being learned, none are written or released.
+const MAX_LEARNING: usize = 10;
+/// A card counts as being learned until its interval reaches three weeks.
+const LEARNED_SECS: i64 = 21 * 86_400;
 /// Mistakes per call.
 const BATCH: usize = 14;
 /// Few new mistakes wait for more, unless no card is waiting.
@@ -31,7 +35,6 @@ const TAGS_SQL: &str = "('wortwahl', 'verben-praeposition', 'adjektive-praeposit
 
 /// One mistake that has not been looked at yet.
 struct Source {
-    kind: &'static str,
     id: i64,
     wrong: String,
     right: String,
@@ -44,7 +47,7 @@ struct Source {
 
 impl Source {
     fn key(&self) -> String {
-        format!("{}{}", if self.kind == "error" { 'E' } else { 'I' }, self.id)
+        format!("E{}", self.id)
     }
 
     fn line(&self, rejected: Option<&str>) -> String {
@@ -63,21 +66,16 @@ impl Source {
     }
 }
 
-/// Newest unseen mistakes, with the English source sentence for Rückübersetzung.
+/// Newest unseen mistakes, with the English source sentence for Rückübersetzung. Only real corrections: the "Idiomatischer"
+/// suggestions (`improvements`) improve wording that was fine and are practised in Gezielt üben.
 fn collect(conn: &Connection, now: i64) -> Result<Vec<Source>> {
     let sql = format!(
-        "SELECT 'error', e.id, e.wrong, e.correct, e.explanation, a.answer, COALESCE(c.english, ''), e.created_at
+        "SELECT e.id, e.wrong, e.correct, e.explanation, a.answer, COALESCE(c.english, '')
          FROM errors e JOIN attempts a ON a.id = e.attempt_id LEFT JOIN chunks c ON a.kind = 'translate' AND c.id = a.ref_id
          WHERE e.created_at >= ?1 AND a.kind IN {kinds} AND e.tag IN {TAGS_SQL} AND TRIM(e.wrong) <> '' AND TRIM(e.correct) <> ''
            AND COALESCE(json_extract(a.feedback, '$.local'), 0) = 0
            AND NOT EXISTS (SELECT 1 FROM phrase_log l WHERE l.kind = 'error' AND l.source_id = e.id)
-         UNION ALL
-         SELECT 'improvement', i.id, i.original, i.better, i.why, a.answer, COALESCE(c.english, ''), i.created_at
-         FROM improvements i JOIN attempts a ON a.id = i.attempt_id LEFT JOIN chunks c ON a.kind = 'translate' AND c.id = a.ref_id
-         WHERE i.created_at >= ?1 AND a.kind IN {kinds} AND TRIM(i.original) <> '' AND TRIM(i.better) <> ''
-           AND COALESCE(json_extract(a.feedback, '$.local'), 0) = 0
-           AND NOT EXISTS (SELECT 1 FROM phrase_log l WHERE l.kind = 'improvement' AND l.source_id = i.id)
-         ORDER BY 8 DESC, 1, 2 LIMIT ?2",
+         ORDER BY e.created_at DESC, e.id LIMIT ?2",
         kinds = db::FREE_KINDS_SQL
     );
     let mut stmt = conn.prepare(&sql)?;
@@ -92,13 +90,12 @@ fn collect(conn: &Connection, now: i64) -> Result<Vec<Source>> {
     let rows = stmt.query_map(params![now - WINDOW_SECS, BATCH as i64], |r| {
         Ok(Source {
             repeated: false,
-            kind: if r.get::<_, String>(0)? == "error" { "error" } else { "improvement" },
-            id: r.get(1)?,
-            wrong: r.get(2)?,
-            right: r.get(3)?,
-            note: r.get(4)?,
-            answer: r.get(5)?,
-            english: r.get(6)?,
+            id: r.get(0)?,
+            wrong: r.get(1)?,
+            right: r.get(2)?,
+            note: r.get(3)?,
+            answer: r.get(4)?,
+            english: r.get(5)?,
         })
     })?;
     let mut out: Vec<Source> = rows.collect::<rusqlite::Result<_>>()?;
@@ -112,6 +109,17 @@ fn count_waiting(conn: &Connection) -> Result<usize> {
     Ok(conn.query_row("SELECT COUNT(*) FROM vocab WHERE auto_at = 0 AND archived_at IS NULL", [], |r| r.get::<_, i64>(0))? as usize)
 }
 
+/// How many more automatic cards may join before `MAX_LEARNING` are being learned at the same time.
+fn free_slots(conn: &Connection) -> Result<usize> {
+    let learning: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM vocab v LEFT JOIN form_cards f ON f.form_id = ?1 || ':' || v.id
+         WHERE v.auto_at > 0 AND v.archived_at IS NULL AND COALESCE(f.state = ?2 AND f.due - f.last_review >= ?3, 0) = 0",
+        params![forms::VOCAB_SET, fsrs::REVIEW, LEARNED_SECS],
+        |r| r.get(0),
+    )?;
+    Ok(MAX_LEARNING.saturating_sub(learning as usize))
+}
+
 /// Whether a mistake already became a phrase card (then Gezielt üben does not repeat it).
 pub fn has_card(conn: &Connection, kind: &str, source_id: i64) -> Result<bool> {
     Ok(conn
@@ -122,14 +130,15 @@ pub fn has_card(conn: &Connection, kind: &str, source_id: i64) -> Result<bool> {
         .is_some())
 }
 
-/// Releases waiting cards into Üben, at most `PER_DAY` per learning day; phrases missed most often come first.
+/// Releases waiting cards into Üben, at most `PER_DAY` per learning day and only into free slots; phrases missed most
+/// often come first.
 pub fn release_due(conn: &Connection, now: i64) -> Result<usize> {
     if count_waiting(conn)? == 0 {
         return Ok(0);
     }
     let day_start = util::day_bounds(now).0;
     let today: i64 = conn.query_row("SELECT COUNT(*) FROM vocab WHERE auto_at >= ?1", [day_start], |r| r.get(0))?;
-    let left = (PER_DAY as i64 - today).max(0);
+    let left = (PER_DAY as i64 - today).clamp(0, free_slots(conn)? as i64);
     if left == 0 {
         return Ok(0);
     }
@@ -255,8 +264,8 @@ fn store(conn: &Connection, sources: &[Source], cards: &[PhraseDraft], now: i64)
     db::with_tx(conn, || {
         for s in sources {
             conn.execute(
-                "INSERT OR IGNORE INTO phrase_log (kind, source_id, vocab_id, created_at) VALUES (?1, ?2, NULL, ?3)",
-                params![s.kind, s.id, now],
+                "INSERT OR IGNORE INTO phrase_log (kind, source_id, vocab_id, created_at) VALUES ('error', ?1, NULL, ?2)",
+                params![s.id, now],
             )?;
         }
         let mut stored = 0;
@@ -278,14 +287,14 @@ fn store(conn: &Connection, sources: &[Source], cards: &[PhraseDraft], now: i64)
             conn.execute("DELETE FROM form_cards WHERE form_id = ?1", [format!("{}:{id}", forms::VOCAB_SET)])?;
             stored += 1;
             for s in own {
-                conn.execute("UPDATE phrase_log SET vocab_id = ?3 WHERE kind = ?1 AND source_id = ?2", params![s.kind, s.id, id])?;
+                conn.execute("UPDATE phrase_log SET vocab_id = ?2 WHERE kind = 'error' AND source_id = ?1", params![s.id, id])?;
                 conn.execute(
-                    "UPDATE error_targets SET dismissed_at = ?3 WHERE source_kind = ?1 AND source_id = ?2 AND cleared_at IS NULL AND dismissed_at IS NULL",
-                    params![s.kind, s.id, now],
+                    "UPDATE error_targets SET dismissed_at = ?2 WHERE source_kind = 'error' AND source_id = ?1 AND cleared_at IS NULL AND dismissed_at IS NULL",
+                    params![s.id, now],
                 )?;
                 conn.execute(
-                    "INSERT OR IGNORE INTO error_curation_log (kind, source_id, curated_at) VALUES (?1, ?2, ?3)",
-                    params![s.kind, s.id, now],
+                    "INSERT OR IGNORE INTO error_curation_log (kind, source_id, curated_at) VALUES ('error', ?1, ?2)",
+                    params![s.id, now],
                 )?;
             }
         }
@@ -325,7 +334,7 @@ pub fn maybe_spawn(st: &Shared) {
     let wanted = || -> Result<bool> {
         let db = st.db();
         let waiting = count_waiting(&db)?;
-        if waiting >= MAX_WAITING || !ai::background_ready(&db, &st.llm, &db::get_settings(&db)?, now)? {
+        if waiting >= MAX_WAITING.min(free_slots(&db)?) || !ai::background_ready(&db, &st.llm, &db::get_settings(&db)?, now)? {
             return Ok(false);
         }
         let open = collect(&db, now)?.len();
@@ -384,6 +393,12 @@ mod tests {
         let e = error(&conn, a, "wortwahl", "Das ist warum", "Deshalb", NOW - 100);
         error(&conn, a, "kasus-artikel", "einen", "einem", NOW - 100);
         error(&conn, a, "wortwahl", "alt", "neu", NOW - WINDOW_SECS - 1);
+        // A suggestion for wording that was fine is no mistake.
+        conn.execute(
+            "INSERT INTO improvements (attempt_id, created_at, original, better, why) VALUES (?1, ?2, 'ich bleibe', 'ich bleibe hier', '')",
+            params![a, NOW - 100],
+        )
+        .unwrap();
         let b = attempt(&conn, "bank", "x", NOW - 50);
         error(&conn, b, "wortwahl", "x", "y", NOW - 50);
         let found = collect(&conn, NOW).unwrap();
@@ -429,6 +444,37 @@ mod tests {
         assert!(active.iter().any(|v| v.de == "zweimal verfehlt"), "the most frequent mistake comes first");
         assert_eq!(db::vocab_active_ids(&conn).unwrap().len(), PER_DAY);
         assert_eq!(release_due(&conn, NOW + 86_400).unwrap(), 2);
+    }
+
+    #[test]
+    fn no_new_cards_while_enough_are_being_learned() {
+        let conn = db::open(":memory:").unwrap();
+        let cards: Vec<PhraseDraft> =
+            (0..MAX_LEARNING + 2).map(|i| draft(&[], &format!("Ausdruck {i}"), &format!("Antwort {i}"))).collect();
+        store(&conn, &[], &cards, NOW).unwrap();
+        let day = |n: i64| NOW + n * 86_400;
+        let released: usize = (0..8).map(|n| release_due(&conn, day(n)).unwrap()).sum();
+        assert_eq!((released, free_slots(&conn).unwrap()), (MAX_LEARNING, 0), "the rest waits");
+
+        // Own cards don't take a slot, short intervals don't free one.
+        let ids: Vec<i64> = db::vocab_active_list(&conn).unwrap().iter().map(|v| v.id).collect();
+        let review = |id: i64, days: i64| {
+            conn.execute(
+                "UPDATE form_cards SET state = ?2, last_review = ?3, due = ?3 + ?4 WHERE form_id = ?1",
+                params![format!("wortschatz:{id}"), fsrs::REVIEW, day(8), days * 86_400],
+            )
+            .unwrap();
+        };
+        review(ids[0], 20);
+        db::vocab_save(&conn, None, "own", "eigene Karte", "___", &["x".into()], "", "", day(8)).unwrap();
+        assert_eq!(release_due(&conn, day(9)).unwrap(), 0);
+
+        // One card learned, one set aside: two slots.
+        review(ids[0], 21);
+        assert_eq!(free_slots(&conn).unwrap(), 1);
+        db::vocab_set_archived(&conn, ids[1], true, day(9)).unwrap();
+        assert_eq!(release_due(&conn, day(9)).unwrap(), 2);
+        assert_eq!((count_waiting(&conn).unwrap(), free_slots(&conn).unwrap()), (0, 0));
     }
 
     #[test]
